@@ -1,0 +1,49 @@
+{
+  "expo": {
+    "name": "Move Your Ass",
+    "slug": "move-your-ass",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "newArchEnabled": true,
+    "scheme": "moveyourass",
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#f7f1e3"
+    },
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "com.davidrabinovich.moveyourass",
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false
+      }
+    },
+    "android": {
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#f7f1e3"
+      },
+      "edgeToEdgeEnabled": true,
+      "predictiveBackGestureEnabled": false
+    },
+    "plugins": [
+      "expo-notifications"
+    ],
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "extra": {
+      "eas": {
+        "projectId": "5e16c1a5-0d76-4667-bf21-d285bb354aa4"
+      }
+    },
+    "updates": {
+      "url": "https://u.expo.dev/5e16c1a5-0d76-4667-bf21-d285bb354aa4"
+    }
+  }
+}

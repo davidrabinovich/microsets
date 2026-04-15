@@ -1,0 +1,22 @@
+name: TestFlight Main
+
+on:
+  push:
+    branches: ['main']
+
+jobs:
+  build_ios:
+    name: Build iOS for TestFlight
+    type: build
+    params:
+      platform: ios
+      profile: preview
+
+  distribute_testflight:
+    name: Upload to TestFlight
+    type: testflight
+    needs: [build_ios]
+    params:
+      build_id: ${{ needs.build_ios.outputs.build_id }}
+      profile: preview
+      changelog: "${{ github.commit_message || 'Solo testing build' }}"

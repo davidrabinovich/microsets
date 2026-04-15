@@ -1,0 +1,152 @@
+import * as Notifications from 'expo-notifications';
+import { pickMotivation } from '../data/motivations';
+import { addDays, startOfDay } from './date';
+import { NotificationPermission, Profile, ToneLevel } from '../types';
+
+const MAX_PENDING_NOTIFICATIONS = 56;
+const REMINDER_START_HOUR = 9;
+const REMINDER_END_HOUR = 21;
+
+function normalizePermission(
+  permission: Notifications.NotificationPermissionsStatus
+): NotificationPermission {
+  const iosStatus = permission.ios?.status;
+
+  if (
+    permission.granted ||
+    iosStatus === Notifications.IosAuthorizationStatus.AUTHORIZED ||
+    iosStatus === Notifications.IosAuthorizationStatus.PROVISIONAL ||
+    iosStatus === Notifications.IosAuthorizationStatus.EPHEMERAL
+  ) {
+    return 'granted';
+  }
+
+  return permission.canAskAgain ? 'undetermined' : 'denied';
+}
+
+export async function getNotificationPermission() {
+  const permission = await Notifications.getPermissionsAsync();
+  return normalizePermission(permission);
+}
+
+export async function requestNotificationPermission() {
+  const current = await Notifications.getPermissionsAsync();
+  const currentStatus = normalizePermission(current);
+
+  if (currentStatus === 'granted' || !current.canAskAgain) {
+    return currentStatus;
+  }
+
+  const requested = await Notifications.requestPermissionsAsync();
+  return normalizePermission(requested);
+}
+
+export function pickPreviewMessage(tone: ToneLevel, previous?: string) {
+  return pickMotivation(tone, previous);
+}
+
+export async function scheduleTestNotification(tone: ToneLevel, message?: string) {
+  return Notifications.scheduleNotificationAsync({
+    content: {
+      title: 'Move Your Ass',
+      body: message ?? pickMotivation(tone),
+      data: {
+        kind: 'test-reminder',
+      },
+    },
+    trigger: {
+      type: Notifications.SchedulableTriggerInputTypes.TIME_INTERVAL,
+      seconds: 3,
+    },
+  });
+}
+
+function randomInt(min: number, max: number) {
+  return Math.floor(Math.random() * (max - min + 1)) + min;
+}
+
+function reminderDatesForDay(day: Date, reminderCount: number) {
+  const startMinutes = REMINDER_START_HOUR * 60;
+  const endMinutes = REMINDER_END_HOUR * 60;
+  const totalMinutes = endMinutes - startMinutes;
+  const segmentSize = totalMinutes / Math.max(reminderCount, 1);
+  const dates: Date[] = [];
+
+  for (let index = 0; index < reminderCount; index += 1) {
+    const segmentStart = Math.floor(startMinutes + segmentSize * index);
+    const segmentEnd = Math.max(segmentStart, Math.ceil(startMinutes + segmentSize * (index + 1)) - 1);
+    const segmentWidth = Math.max(1, segmentEnd - segmentStart + 1);
+    const guard = Math.min(15, Math.floor(segmentWidth * 0.2));
+    const randomStart = segmentStart + guard;
+    const randomEnd = segmentEnd - guard;
+    const minuteOfDay =
+      randomEnd >= randomStart
+        ? randomInt(randomStart, randomEnd)
+        : randomInt(segmentStart, segmentEnd);
+    const date = new Date(day);
+
+    date.setHours(Math.floor(minuteOfDay / 60), minuteOfDay % 60, 0, 0);
+    dates.push(date);
+  }
+
+  return dates.sort((left, right) => left.getTime() - right.getTime());
+}
+
+export async function syncReminderSchedule(profile: Profile) {
+  const permission = await getNotificationPermission();
+
+  if (permission !== 'granted') {
+    return {
+      permission,
+      scheduledCount: 0,
+      horizonDays: 0,
+    };
+  }
+
+  await Notifications.cancelAllScheduledNotificationsAsync();
+
+  const horizonDays = Math.max(
+    7,
+    Math.floor(MAX_PENDING_NOTIFICATIONS / Math.max(profile.reminderCount, 1))
+  );
+  const baseDay = startOfDay(new Date());
+  const now = new Date();
+  let previousMessage = '';
+  let scheduledCount = 0;
+
+  for (let dayOffset = 0; dayOffset < horizonDays; dayOffset += 1) {
+    const currentDay = addDays(baseDay, dayOffset);
+    const reminderDates = reminderDatesForDay(currentDay, profile.reminderCount);
+
+    for (const reminderDate of reminderDates) {
+      if (reminderDate <= now) {
+        continue;
+      }
+
+      const message = pickMotivation(profile.tone, previousMessage);
+      previousMessage = message;
+
+      await Notifications.scheduleNotificationAsync({
+        content: {
+          title: 'Move Your Ass',
+          body: message,
+          data: {
+            kind: 'reminder',
+          },
+        },
+        trigger: {
+          type: Notifications.SchedulableTriggerInputTypes.DATE,
+          date: reminderDate,
+        },
+      });
+
+      scheduledCount += 1;
+    }
+  }
+
+  return {
+    permission,
+    scheduledCount,
+    horizonDays,
+  };
+}

@@ -1,0 +1,1765 @@
+import { useEffect, useState } from 'react';
+import { StatusBar } from 'expo-status-bar';
+import * as Haptics from 'expo-haptics';
+import * as Notifications from 'expo-notifications';
+import {
+  Alert,
+  AppState,
+  KeyboardAvoidingView,
+  Linking,
+  Modal,
+  Platform,
+  Pressable,
+  SafeAreaView,
+  Share,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import {
+  formatSessionStamp,
+  todayKey,
+} from './src/lib/date';
+import {
+  buildDashboardStats,
+  calculateCalories,
+  currentWeightKg,
+  getMilestoneMessage,
+  totalReps,
+} from './src/lib/fitness';
+import {
+  getNotificationPermission,
+  requestNotificationPermission,
+  scheduleTestNotification,
+  syncReminderSchedule,
+} from './src/lib/notifications';
+import { loadAppData, saveAppData } from './src/lib/storage';
+import { buildExportText } from './src/lib/export';
+import {
+  AppData,
+  ExerciseCounts,
+  Profile,
+  ReminderCount,
+  Session,
+} from './src/types';
+
+Notifications.setNotificationHandler({
+  handleNotification: async () => ({
+    shouldPlaySound: true,
+    shouldSetBadge: false,
+    shouldShowBanner: true,
+    shouldShowList: true,
+  }),
+});
+
+const COLORS = {
+  bg: '#f7f1e3',
+  card: '#fffaf2',
+  ink: '#222222',
+  muted: '#675e55',
+  coral: '#e76744',
+  olive: '#6b7c46',
+  gold: '#dfb64b',
+  border: '#e8d9c3',
+  success: '#2f7d5a',
+  warning: '#9a5d23',
+};
+
+const EMPTY_APP_DATA: AppData = {
+  profile: null,
+  sessions: [],
+  weights: [],
+};
+
+const DEFAULT_PROFILE: Profile = {
+  heightCm: 178,
+  startingWeightKg: 82,
+  tone: 'savage',
+  reminderCount: 3,
+  permissionStatus: 'undetermined',
+  updatedAt: new Date().toISOString(),
+};
+
+const LB_PER_KG = 2.2046226218;
+const KG_PER_LB = 0.45359237;
+const CM_PER_IN = 2.54;
+
+function progressRatio(current: number, baseline: number) {
+  const target = Math.max(current, baseline, 1);
+  return Math.max(0.04, Math.min(1, current / target));
+}
+
+type ProfileDraft = {
+  heightFeet: string;
+  heightInches: string;
+  weightLbs: string;
+  reminderCount: ReminderCount;
+};
+
+function createDraft(profile: Profile | null): ProfileDraft {
+  const source = profile ?? DEFAULT_PROFILE;
+  const totalInches = Math.max(48, Math.min(90, source.heightCm / CM_PER_IN));
+  const heightFeet = Math.floor(totalInches / 12);
+  const heightInches = Math.round(totalInches % 12);
+
+  return {
+    heightFeet: String(heightFeet),
+    heightInches: String(heightInches),
+    weightLbs: (source.startingWeightKg * LB_PER_KG).toFixed(1),
+    reminderCount: source.reminderCount,
+  };
+}
+
+function zeroCounts(): ExerciseCounts {
+  return {
+    pushUps: 0,
+    pullUps: 0,
+    squats: 0,
+  };
+}
+
+export default function App() {
+  const [appData, setAppData] = useState<AppData>(EMPTY_APP_DATA);
+  const [isBooting, setIsBooting] = useState(true);
+  const [settingsVisible, setSettingsVisible] = useState(false);
+  const [logPageVisible, setLogPageVisible] = useState(false);
+  const [profileDraft, setProfileDraft] = useState<ProfileDraft>(createDraft(null));
+  const [draftCounts, setDraftCounts] = useState<ExerciseCounts>(zeroCounts());
+  const [weightInput, setWeightInput] = useState('');
+  const [statusMessage, setStatusMessage] = useState('');
+  const [pendingReminderPrompt, setPendingReminderPrompt] = useState(false);
+  const [hasShownReminderPrompt, setHasShownReminderPrompt] = useState(false);
+  const [isSavingProfile, setIsSavingProfile] = useState(false);
+  const [isLoggingSession, setIsLoggingSession] = useState(false);
+  const [isLoggingWeight, setIsLoggingWeight] = useState(false);
+  const [isSharing, setIsSharing] = useState(false);
+  const [selectedSession, setSelectedSession] = useState<Session | null>(null);
+
+  const profile = appData.profile;
+  const latestWeight = currentWeightKg(profile, appData.weights);
+  const stats = buildDashboardStats(appData.sessions);
+
+  function isReminderNotification(
+    notification:
+      | Notifications.Notification
+      | Notifications.NotificationResponse
+      | null
+      | undefined
+  ) {
+    if (!notification) {
+      return false;
+    }
+
+    const data =
+      'notification' in notification
+        ? notification.notification.request.content.data
+        : notification.request.content.data;
+    return data && typeof data === 'object' && 'kind' in data && data.kind === 'reminder';
+  }
+
+  async function maybePromptLogSession(activeProfile: Profile | null = profile) {
+    if (!activeProfile || hasShownReminderPrompt) {
+      return;
+    }
+
+    let shouldPrompt = pendingReminderPrompt;
+
+    if (!shouldPrompt) {
+      const lastResponse = await Notifications.getLastNotificationResponseAsync();
+      shouldPrompt = isReminderNotification(lastResponse);
+    }
+
+    if (!shouldPrompt) {
+      const presented = await Notifications.getPresentedNotificationsAsync();
+      shouldPrompt = presented.some((notification) => isReminderNotification(notification));
+    }
+
+    if (!shouldPrompt) {
+      return;
+    }
+
+    setPendingReminderPrompt(false);
+    setHasShownReminderPrompt(true);
+    Alert.alert(
+      'Want to log a session now?',
+      'You got a workout reminder. Log a quick set while it is fresh?',
+      [
+        { text: 'Not now', style: 'cancel' },
+        {
+          text: 'Log session',
+          onPress: () => setLogPageVisible(true),
+        },
+      ]
+    );
+  }
+
+  useEffect(() => {
+    void hydrate();
+  }, []);
+
+  useEffect(() => {
+    const receivedSubscription = Notifications.addNotificationReceivedListener((notification) => {
+      if (isReminderNotification(notification)) {
+        setPendingReminderPrompt(true);
+      }
+    });
+    const responseSubscription =
+      Notifications.addNotificationResponseReceivedListener((response) => {
+        if (isReminderNotification(response)) {
+          setPendingReminderPrompt(true);
+        }
+      });
+    const appStateSubscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') {
+        void (async () => {
+          if (!appData.profile) {
+            return;
+          }
+
+          const permissionStatus = await getNotificationPermission();
+
+          if (permissionStatus !== appData.profile.permissionStatus) {
+            const nextData: AppData = {
+              ...appData,
+              profile: {
+                ...appData.profile,
+                permissionStatus,
+              },
+            };
+            setAppData(nextData);
+            await saveAppData(nextData);
+          }
+
+          if (permissionStatus === 'granted') {
+            await syncReminderSchedule(appData.profile);
+          }
+
+          await maybePromptLogSession(appData.profile);
+        })();
+      } else {
+        setHasShownReminderPrompt(false);
+      }
+    });
+
+    return () => {
+      receivedSubscription.remove();
+      responseSubscription.remove();
+      appStateSubscription.remove();
+    };
+  }, [appData, hasShownReminderPrompt, pendingReminderPrompt, profile]);
+
+  async function hydrate() {
+    try {
+      const stored = await loadAppData();
+      setAppData(stored);
+      setProfileDraft(createDraft(stored.profile));
+      setWeightInput(
+        stored.weights[0] ? (stored.weights[0].weightKg * LB_PER_KG).toFixed(1) : ''
+      );
+
+      if (stored.profile) {
+        const permissionStatus = await getNotificationPermission();
+        const nextProfile = {
+          ...stored.profile,
+          permissionStatus,
+        };
+
+        if (permissionStatus === 'granted') {
+          await syncReminderSchedule(nextProfile);
+        }
+
+        if (permissionStatus !== stored.profile.permissionStatus) {
+          const nextData = {
+            ...stored,
+            profile: nextProfile,
+          };
+          setAppData(nextData);
+          setProfileDraft(createDraft(nextProfile));
+          await saveAppData(nextData);
+        }
+
+        await maybePromptLogSession(nextProfile);
+      }
+    } catch (error) {
+      console.error(error);
+      Alert.alert('Could not load the app', 'The saved app data could not be read.');
+    } finally {
+      setIsBooting(false);
+    }
+  }
+
+  function updateDraftValue<K extends keyof ProfileDraft>(key: K, value: ProfileDraft[K]) {
+    setProfileDraft((current) => ({
+      ...current,
+      [key]: value,
+    }));
+  }
+
+  function updateReminderCount(nextCount: ReminderCount) {
+    setProfileDraft((current) => ({
+      ...current,
+      reminderCount: nextCount,
+    }));
+  }
+
+  function updateExercise(key: keyof ExerciseCounts, nextValue: number) {
+    setDraftCounts((current) => ({
+      ...current,
+      [key]: Math.max(0, Math.floor(nextValue) || 0),
+    }));
+  }
+
+  function parseDraftProfile(): Profile | null {
+    const feet = Number(profileDraft.heightFeet);
+    const inches = Number(profileDraft.heightInches);
+    const startingWeightLbs = Number(profileDraft.weightLbs);
+    const totalInches = feet * 12 + inches;
+    const heightCm = totalInches * CM_PER_IN;
+    const startingWeightKg = startingWeightLbs * KG_PER_LB;
+
+    if (!Number.isFinite(feet) || feet < 3 || feet > 8 || !Number.isFinite(inches) || inches < 0 || inches > 11) {
+      Alert.alert('Height needs a real number', 'Use feet and inches, with inches between 0 and 11.');
+      return null;
+    }
+
+    if (
+      !Number.isFinite(startingWeightLbs) ||
+      startingWeightLbs < 75 ||
+      startingWeightLbs > 550
+    ) {
+      Alert.alert('Weight needs a real number', 'Use pounds between 75 and 550.');
+      return null;
+    }
+
+    if (!Number.isFinite(heightCm) || heightCm < 120 || heightCm > 230) {
+      Alert.alert('Height is out of range', 'Use a height between 3\'11" and 7\'6".');
+      return null;
+    }
+
+    return {
+      heightCm,
+      startingWeightKg,
+      tone: profile?.tone ?? DEFAULT_PROFILE.tone,
+      reminderCount: profileDraft.reminderCount,
+      permissionStatus: profile?.permissionStatus ?? 'undetermined',
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  async function handleSaveProfile() {
+    const nextProfileBase = parseDraftProfile();
+    if (!nextProfileBase) {
+      return;
+    }
+
+    setIsSavingProfile(true);
+
+    try {
+      const permissionStatus = await requestNotificationPermission();
+      const nextProfile: Profile = {
+        ...nextProfileBase,
+        permissionStatus,
+      };
+
+      const nextWeights =
+        !appData.profile && appData.weights.length === 0
+          ? [
+              {
+                id: `weight-${Date.now()}`,
+                date: todayKey(new Date()),
+                weightKg: nextProfile.startingWeightKg,
+              },
+            ]
+          : appData.weights;
+
+      const nextData: AppData = {
+        ...appData,
+        profile: nextProfile,
+        weights: nextWeights,
+      };
+
+      setAppData(nextData);
+      setProfileDraft(createDraft(nextProfile));
+      if (!weightInput) {
+        setWeightInput((nextProfile.startingWeightKg * LB_PER_KG).toFixed(1));
+      }
+      await saveAppData(nextData);
+
+      if (permissionStatus === 'granted') {
+        const sync = await syncReminderSchedule(nextProfile);
+        setStatusMessage(
+          `Locked in ${sync.scheduledCount} reminders across the next ${sync.horizonDays} days.`
+        );
+      } else {
+        setStatusMessage(
+          'Saved the setup, but notifications are still off. Enable them in iPhone Settings when you want the nudges.'
+        );
+      }
+      setSettingsVisible(false);
+      await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    } catch (error) {
+      console.error(error);
+      Alert.alert('Could not save your setup', 'Try again in a moment.');
+    } finally {
+      setIsSavingProfile(false);
+    }
+  }
+
+  async function handleLogSession() {
+    if (!profile) {
+      return;
+    }
+
+    const reps = totalReps(draftCounts);
+    if (reps <= 0) {
+      Alert.alert('No reps logged yet', 'Add at least one exercise before saving.');
+      return;
+    }
+
+    setIsLoggingSession(true);
+
+    try {
+      const calories = calculateCalories({
+        counts: draftCounts,
+        weightKg: latestWeight,
+      });
+
+      const session = {
+        id: `session-${Date.now()}`,
+        timestamp: new Date().toISOString(),
+        counts: draftCounts,
+        calories,
+      };
+
+      const nextData: AppData = {
+        ...appData,
+        sessions: [session, ...appData.sessions],
+      };
+
+      setAppData(nextData);
+      setDraftCounts(zeroCounts());
+      setLogPageVisible(false);
+      await saveAppData(nextData);
+
+      const nextStats = buildDashboardStats(nextData.sessions);
+      setStatusMessage(
+        getMilestoneMessage(nextStats.currentStreak, nextStats.longestStreak) ??
+          `Logged ${reps} reps and about ${calories.toFixed(1)} calories.`
+      );
+      await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    } catch (error) {
+      console.error(error);
+      Alert.alert('Could not log the session', 'Try again in a moment.');
+    } finally {
+      setIsLoggingSession(false);
+    }
+  }
+
+  async function handleLogWeight() {
+    const weightLbs = Number(weightInput);
+    const weightKg = weightLbs * KG_PER_LB;
+
+    if (!Number.isFinite(weightLbs) || weightLbs < 75 || weightLbs > 550) {
+      Alert.alert('Weight needs a real number', 'Use pounds between 75 and 550.');
+      return;
+    }
+
+    setIsLoggingWeight(true);
+
+    try {
+      const entry = {
+        id: `weight-${Date.now()}`,
+        date: todayKey(new Date()),
+        weightKg,
+      };
+      const nextData: AppData = {
+        ...appData,
+        weights: [entry, ...appData.weights.filter((item) => item.date !== entry.date)],
+      };
+
+      setAppData(nextData);
+      await saveAppData(nextData);
+      setStatusMessage('Weight updated. Future calorie estimates will use the new number.');
+      await Haptics.selectionAsync();
+    } catch (error) {
+      console.error(error);
+      Alert.alert('Could not update your weight', 'Try again in a moment.');
+    } finally {
+      setIsLoggingWeight(false);
+    }
+  }
+
+  async function handleTestReminder() {
+    if (!profile) {
+      return;
+    }
+
+    const permissionStatus = await requestNotificationPermission();
+    if (permissionStatus !== profile.permissionStatus) {
+      const nextData: AppData = {
+        ...appData,
+        profile: {
+          ...profile,
+          permissionStatus,
+        },
+      };
+      setAppData(nextData);
+      await saveAppData(nextData);
+    }
+
+    if (permissionStatus !== 'granted') {
+      setStatusMessage('Notifications are off right now. Enable them in iPhone Settings.');
+      return;
+    }
+
+    await scheduleTestNotification(profile.tone);
+    setStatusMessage('Test reminder queued for 3 seconds from now.');
+    await Haptics.selectionAsync();
+  }
+
+  async function handleShareExport() {
+    setIsSharing(true);
+
+    try {
+      const exportText = buildExportText(appData);
+      await Share.share({
+        title: 'Move Your Ass export',
+        message: exportText,
+      });
+      setStatusMessage('Export sheet opened. Send it anywhere you want.');
+    } catch (error) {
+      console.error(error);
+      Alert.alert('Could not share your export', 'Try again in a moment.');
+    } finally {
+      setIsSharing(false);
+    }
+  }
+
+  if (isBooting) {
+    return (
+      <SafeAreaView style={styles.centered}>
+        <StatusBar style="dark" />
+        <BackgroundDecor />
+        <Text style={styles.brand}>Move Your Ass</Text>
+        <Text style={styles.loadingCopy}>Loading your iPhone-first workout loop...</Text>
+      </SafeAreaView>
+    );
+  }
+
+  if (!profile) {
+    return (
+      <SafeAreaView style={styles.screen}>
+        <StatusBar style="dark" />
+        <BackgroundDecor />
+        <SetupSheet
+          draft={profileDraft}
+          isSaving={isSavingProfile}
+          isOnboarding
+          onDraftChange={updateDraftValue}
+          onReminderCountChange={updateReminderCount}
+          onSave={handleSaveProfile}
+        />
+      </SafeAreaView>
+    );
+  }
+
+  const previewCalories = calculateCalories({
+    counts: draftCounts,
+    weightKg: latestWeight,
+  });
+
+  const permissionLabel =
+    profile.permissionStatus === 'granted'
+      ? 'Notifications armed'
+      : profile.permissionStatus === 'denied'
+        ? 'Notifications off'
+        : 'Notifications waiting';
+
+  return (
+    <SafeAreaView style={styles.screen}>
+      <StatusBar style="dark" />
+      <BackgroundDecor />
+      <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
+        <View style={styles.hero}>
+          <View style={styles.heroRow}>
+            <Text style={styles.eyebrow}>iPhone-first micro calisthenics</Text>
+            <Pressable style={styles.softButton} onPress={() => setSettingsVisible(true)}>
+              <Text style={styles.softButtonText}>Edit setup</Text>
+            </Pressable>
+          </View>
+          <Text style={styles.brand}>Move Your Ass</Text>
+          <Text style={styles.heroCopy}>
+            Fast reps, sharp reminders, no backend clutter. Open it, log it, move on.
+          </Text>
+          <View style={styles.pills}>
+            <Pill label={`${profile.reminderCount} nudges / day`} accent />
+            <Pill label={permissionLabel} />
+            <Pill label="Random 9 AM - 9 PM" />
+          </View>
+          <View style={styles.row}>
+            <Pressable style={styles.softButton} onPress={handleTestReminder}>
+              <Text style={styles.softButtonText}>Test reminder</Text>
+            </Pressable>
+            <Pressable style={styles.softButton} onPress={handleShareExport} disabled={isSharing}>
+              <Text style={styles.softButtonText}>{isSharing ? 'Sharing...' : 'Share export'}</Text>
+            </Pressable>
+          </View>
+        </View>
+
+        {statusMessage ? (
+          <View style={styles.statusCard}>
+            <Text style={styles.statusText}>{statusMessage}</Text>
+          </View>
+        ) : null}
+
+        <SectionTitle
+          title="Session logging"
+          subtitle="Logging lives on its own page so this dashboard stays clean."
+        />
+        <View style={styles.card}>
+          <Text style={styles.compareCopy}>
+            Track your reps in a dedicated logger page with quick +/- buttons and manual entry.
+          </Text>
+          <Pressable style={styles.primaryButtonWide} onPress={() => setLogPageVisible(true)}>
+            <Text style={styles.primaryButtonText}>Open log page</Text>
+          </Pressable>
+        </View>
+
+        <SectionTitle
+          title="Scoreboard"
+          subtitle="Local-first stats for habit building, not gym-bro chaos."
+        />
+        <View style={styles.grid}>
+          <SmallStat label="Total reps" value={String(stats.totalReps)} accent />
+          <SmallStat label="Calories" value={stats.totalCalories.toFixed(1)} />
+          <SmallStat label="Current streak" value={`${stats.currentStreak}d`} />
+          <SmallStat label="Best streak" value={`${stats.longestStreak}d`} />
+        </View>
+
+        <SectionTitle
+          title="Momentum"
+          subtitle="Today and this week compared to your own running averages."
+        />
+        <View style={styles.stack}>
+          <ProgressCard
+            title="Today"
+            primaryLabel={`${stats.todayReps} reps`}
+            secondaryLabel={`${stats.todayCalories.toFixed(1)} cal`}
+            primaryHint={`Avg day: ${stats.dailyAverageReps.toFixed(1)} reps`}
+            secondaryHint={`Avg day: ${stats.dailyAverageCalories.toFixed(1)} cal`}
+            primaryProgress={progressRatio(stats.todayReps, stats.dailyAverageReps)}
+            secondaryProgress={progressRatio(
+              stats.todayCalories,
+              stats.dailyAverageCalories
+            )}
+            accentColor={COLORS.coral}
+          />
+          <ProgressCard
+            title="This week"
+            primaryLabel={`${stats.currentWeekTotal} reps`}
+            secondaryLabel={`${stats.weekCalories.toFixed(1)} cal`}
+            primaryHint={`Avg week: ${stats.weeklyAverageReps.toFixed(1)} reps`}
+            secondaryHint={`Avg week: ${stats.weeklyAverageCalories.toFixed(1)} cal`}
+            primaryProgress={progressRatio(
+              stats.currentWeekTotal,
+              stats.weeklyAverageReps
+            )}
+            secondaryProgress={progressRatio(
+              stats.weekCalories,
+              stats.weeklyAverageCalories
+            )}
+            accentColor={COLORS.olive}
+          />
+        </View>
+
+        <SectionTitle
+          title="Comparisons"
+          subtitle="Your current pace versus your running averages."
+        />
+        <View style={styles.stack}>
+          {stats.comparisons.map((comparison) => (
+            <View key={comparison.label} style={styles.card}>
+              <View style={styles.compareHeader}>
+                <Text style={styles.compareTitle}>{comparison.label}</Text>
+                <Text
+                  style={[
+                    styles.compareDelta,
+                    comparison.delta >= 0 ? styles.up : styles.down,
+                  ]}
+                >
+                  {comparison.delta >= 0 ? 'Above' : 'Below'} avg by{' '}
+                  {Math.abs(comparison.delta).toFixed(0)}%
+                </Text>
+              </View>
+              <Text style={styles.compareCopy}>
+                {comparison.current} reps now vs {comparison.average.toFixed(1)} average
+                {comparison.previous !== null ? ` and ${comparison.previous} last period.` : '.'}
+              </Text>
+            </View>
+          ))}
+          <View style={[styles.card, styles.greenCard]}>
+            <Text style={styles.compareTitle}>Rolling 6-month check</Text>
+            <Text style={styles.compareCopy}>
+              This week is at {stats.currentWeekTotal} reps against a 6-month weekly average
+              of {stats.rollingWeeklyAverage.toFixed(1)}.
+            </Text>
+          </View>
+        </View>
+
+        <SectionTitle
+          title="Weight & cadence"
+          subtitle="Keep calorie estimates honest and reminders randomized."
+        />
+        <View style={styles.card}>
+          <Text style={styles.fieldLabel}>Current weight (lb)</Text>
+          <View style={styles.inline}>
+            <TextInput
+              value={weightInput}
+              onChangeText={setWeightInput}
+              keyboardType="decimal-pad"
+              placeholder="180"
+              placeholderTextColor="#9d8f83"
+              style={[styles.input, styles.inlineInput]}
+            />
+            <Pressable
+              style={styles.softButton}
+              onPress={handleLogWeight}
+              disabled={isLoggingWeight}
+            >
+              <Text style={styles.softButtonText}>
+                {isLoggingWeight ? 'Saving...' : 'Update'}
+              </Text>
+            </Pressable>
+          </View>
+          <View style={styles.pills}>
+            <Pill label={`${profile.reminderCount} reminders/day`} />
+            <Pill label="Randomized 9 AM - 9 PM" />
+          </View>
+          <Text style={styles.compareCopy}>
+            Calories use a MET-based estimate from reps + body weight: push-ups (8 MET, ~2s),
+            pull-ups (8.5 MET, ~3s), squats (5.5 MET, ~2s).
+          </Text>
+          {profile.permissionStatus === 'denied' ? (
+            <Pressable onPress={() => void Linking.openSettings()}>
+              <Text style={styles.link}>Open iPhone notification settings</Text>
+            </Pressable>
+          ) : null}
+        </View>
+
+        <SectionTitle title="Recent history" subtitle="Newest sessions first." />
+        <View style={styles.stack}>
+          {appData.sessions.length === 0 ? (
+            <View style={styles.card}>
+              <Text style={styles.compareCopy}>
+                Your first logged set will show up here. Start small, then stack the streak.
+              </Text>
+            </View>
+          ) : (
+            appData.sessions.slice(0, 8).map((session) => (
+              <Pressable
+                key={session.id}
+                style={styles.card}
+                onPress={() => setSelectedSession(session)}
+              >
+                <View style={styles.compareHeader}>
+                  <Text style={styles.compareTitle}>{formatSessionStamp(session.timestamp)}</Text>
+                  <Text style={styles.calories}>{session.calories.toFixed(1)} cal</Text>
+                </View>
+                <Text style={styles.compareCopy}>
+                  {session.counts.pushUps} push-ups - {session.counts.pullUps} pull-ups -{' '}
+                  {session.counts.squats} squats
+                </Text>
+                <Text style={styles.tapHint}>Tap for details</Text>
+              </Pressable>
+            ))
+          )}
+        </View>
+      </ScrollView>
+      <Modal visible={logPageVisible} animationType="slide">
+        <SafeAreaView style={styles.screen}>
+          <BackgroundDecor />
+          <LogSessionSheet
+            counts={draftCounts}
+            calories={previewCalories}
+            isSaving={isLoggingSession}
+            onCountChange={updateExercise}
+            onSave={handleLogSession}
+            onClose={() => setLogPageVisible(false)}
+          />
+        </SafeAreaView>
+      </Modal>
+      <Modal visible={settingsVisible} animationType="slide">
+        <SafeAreaView style={styles.screen}>
+          <BackgroundDecor />
+          <SetupSheet
+            draft={profileDraft}
+            isSaving={isSavingProfile}
+            onDraftChange={updateDraftValue}
+            onReminderCountChange={updateReminderCount}
+            onSave={handleSaveProfile}
+            onClose={() => {
+              setProfileDraft(createDraft(profile));
+              setSettingsVisible(false);
+            }}
+          />
+        </SafeAreaView>
+      </Modal>
+      <Modal visible={selectedSession !== null} transparent animationType="fade">
+        <View style={styles.overlay}>
+          <View style={styles.detailSheet}>
+            <Text style={styles.detailTitle}>Session details</Text>
+            <Text style={styles.detailStamp}>
+              {selectedSession ? formatSessionStamp(selectedSession.timestamp) : ''}
+            </Text>
+            <View style={styles.detailRow}>
+              <Text style={styles.mutedLabel}>Push-ups</Text>
+              <Text style={styles.detailValue}>{selectedSession?.counts.pushUps ?? 0}</Text>
+            </View>
+            <View style={styles.detailRow}>
+              <Text style={styles.mutedLabel}>Pull-ups</Text>
+              <Text style={styles.detailValue}>{selectedSession?.counts.pullUps ?? 0}</Text>
+            </View>
+            <View style={styles.detailRow}>
+              <Text style={styles.mutedLabel}>Squats</Text>
+              <Text style={styles.detailValue}>{selectedSession?.counts.squats ?? 0}</Text>
+            </View>
+            <View style={styles.detailRow}>
+              <Text style={styles.mutedLabel}>Total reps</Text>
+              <Text style={styles.detailValue}>
+                {selectedSession ? totalReps(selectedSession.counts) : 0}
+              </Text>
+            </View>
+            <View style={styles.detailRow}>
+              <Text style={styles.mutedLabel}>Calories</Text>
+              <Text style={styles.detailValue}>
+                {selectedSession ? selectedSession.calories.toFixed(1) : '0.0'}
+              </Text>
+            </View>
+            <Pressable
+              style={styles.primaryButtonWide}
+              onPress={() => setSelectedSession(null)}
+            >
+              <Text style={styles.primaryButtonText}>Close</Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
+    </SafeAreaView>
+  );
+}
+
+type SetupSheetProps = {
+  draft: ProfileDraft;
+  isSaving: boolean;
+  isOnboarding?: boolean;
+  onDraftChange: <K extends keyof ProfileDraft>(key: K, value: ProfileDraft[K]) => void;
+  onReminderCountChange: (nextCount: ReminderCount) => void;
+  onSave: () => void;
+  onClose?: () => void;
+};
+
+function SetupSheet({
+  draft,
+  isSaving,
+  isOnboarding = false,
+  onDraftChange,
+  onReminderCountChange,
+  onSave,
+  onClose,
+}: SetupSheetProps) {
+  return (
+    <KeyboardAvoidingView
+      style={styles.flex}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+    >
+      <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
+        <View style={styles.hero}>
+          <View style={styles.heroRow}>
+            <Text style={styles.eyebrow}>
+              {isOnboarding ? 'Build the habit, not the bloat' : 'Tune the cadence'}
+            </Text>
+            {onClose ? (
+              <Pressable style={styles.softButton} onPress={onClose}>
+                <Text style={styles.softButtonText}>Close</Text>
+              </Pressable>
+            ) : null}
+          </View>
+          <Text style={styles.brand}>Move Your Ass</Text>
+          <Text style={styles.heroCopy}>
+            Quick setups, local reminders, and tiny workout bursts you can actually keep
+            doing.
+          </Text>
+        </View>
+
+        <View style={styles.card}>
+          <Text style={styles.fieldLabel}>Height (ft / in)</Text>
+          <View style={styles.row}>
+            <TextInput
+              value={draft.heightFeet}
+              onChangeText={(value) => onDraftChange('heightFeet', value)}
+              keyboardType="number-pad"
+              placeholder="5"
+              placeholderTextColor="#9d8f83"
+              style={[styles.input, styles.inlineInput]}
+            />
+            <TextInput
+              value={draft.heightInches}
+              onChangeText={(value) => onDraftChange('heightInches', value)}
+              keyboardType="number-pad"
+              placeholder="10"
+              placeholderTextColor="#9d8f83"
+              style={[styles.input, styles.inlineInput]}
+            />
+          </View>
+
+          <Text style={styles.fieldLabel}>Current weight (lb)</Text>
+          <TextInput
+            value={draft.weightLbs}
+            onChangeText={(value) => onDraftChange('weightLbs', value)}
+            keyboardType="decimal-pad"
+            placeholder="180"
+            placeholderTextColor="#9d8f83"
+            style={styles.input}
+          />
+
+          <Text style={styles.fieldLabel}>Daily reminders</Text>
+          <ReminderCountDropdown value={draft.reminderCount} onChange={onReminderCountChange} />
+          <Text style={styles.compareCopy}>
+            Reminders are auto-randomized between 9 AM and 9 PM and spread through the day.
+          </Text>
+        </View>
+
+        <View style={[styles.card, styles.tintedCard]}>
+          <Text style={styles.compareTitle}>Why this works</Text>
+          <Text style={styles.compareCopy}>
+            Tiny sets across the day build the habit faster than waiting for the perfect gym
+            window. Keep it playful, keep it fast, and let the app nag for you.
+          </Text>
+        </View>
+
+        <Pressable style={styles.primaryButtonWide} onPress={onSave} disabled={isSaving}>
+          <Text style={styles.primaryButtonText}>
+            {isSaving ? 'Saving...' : isOnboarding ? 'Start the app' : 'Save changes'}
+          </Text>
+        </Pressable>
+      </ScrollView>
+    </KeyboardAvoidingView>
+  );
+}
+
+function LogSessionSheet({
+  counts,
+  calories,
+  isSaving,
+  onCountChange,
+  onSave,
+  onClose,
+}: {
+  counts: ExerciseCounts;
+  calories: number;
+  isSaving: boolean;
+  onCountChange: (key: keyof ExerciseCounts, value: number) => void;
+  onSave: () => void;
+  onClose: () => void;
+}) {
+  return (
+    <KeyboardAvoidingView
+      style={styles.flex}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+    >
+      <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
+        <View style={styles.hero}>
+          <View style={styles.heroRow}>
+            <Text style={styles.eyebrow}>Session logger</Text>
+            <Pressable style={styles.softButton} onPress={onClose}>
+              <Text style={styles.softButtonText}>Close</Text>
+            </Pressable>
+          </View>
+          <Text style={styles.brand}>Log Session</Text>
+          <Text style={styles.heroCopy}>
+            Quick reps only. Tap increments or type manually, then save.
+          </Text>
+        </View>
+
+        <View style={styles.card}>
+          <ExerciseRow
+            label="Push-ups"
+            color={COLORS.coral}
+            value={counts.pushUps}
+            onChange={(value) => onCountChange('pushUps', value)}
+          />
+          <ExerciseRow
+            label="Pull-ups"
+            color={COLORS.olive}
+            value={counts.pullUps}
+            onChange={(value) => onCountChange('pullUps', value)}
+          />
+          <ExerciseRow
+            label="Squats"
+            color={COLORS.gold}
+            value={counts.squats}
+            onChange={(value) => onCountChange('squats', value)}
+          />
+          <View style={styles.logSummary}>
+            <View>
+              <Text style={styles.mutedLabel}>This session</Text>
+              <Text style={styles.summaryValue}>
+                {totalReps(counts)} reps - {calories.toFixed(1)} cal
+              </Text>
+            </View>
+            <Pressable
+              style={[styles.primaryButton, totalReps(counts) === 0 ? styles.disabledButton : null]}
+              disabled={isSaving || totalReps(counts) === 0}
+              onPress={onSave}
+            >
+              <Text style={styles.primaryButtonText}>{isSaving ? 'Saving...' : 'Log session'}</Text>
+            </Pressable>
+          </View>
+        </View>
+      </ScrollView>
+    </KeyboardAvoidingView>
+  );
+}
+
+function SectionTitle({ title, subtitle }: { title: string; subtitle: string }) {
+  return (
+    <View style={styles.sectionHeader}>
+      <Text style={styles.sectionTitle}>{title}</Text>
+      <Text style={styles.sectionCopy}>{subtitle}</Text>
+    </View>
+  );
+}
+
+function Pill({ label, accent = false }: { label: string; accent?: boolean }) {
+  return (
+    <View style={[styles.pill, accent ? styles.pillAccent : null]}>
+      <Text style={styles.pillText}>{label}</Text>
+    </View>
+  );
+}
+
+function Choice({
+  label,
+  selected,
+  onPress,
+}: {
+  label: string;
+  selected: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable style={[styles.choice, selected ? styles.choiceSelected : null]} onPress={onPress}>
+      <Text style={[styles.choiceText, selected ? styles.choiceTextSelected : null]}>
+        {label}
+      </Text>
+    </Pressable>
+  );
+}
+
+const REMINDER_COUNT_OPTIONS: ReminderCount[] = [2, 3, 4, 5, 6, 7, 8];
+
+function ReminderCountDropdown({
+  value,
+  onChange,
+}: {
+  value: ReminderCount;
+  onChange: (nextCount: ReminderCount) => void;
+}) {
+  const [open, setOpen] = useState(false);
+
+  return (
+    <View>
+      <Pressable style={styles.dropdownButton} onPress={() => setOpen((current) => !current)}>
+        <Text style={styles.dropdownValue}>{value} reminders/day</Text>
+        <Text style={styles.dropdownCaret}>{open ? '▲' : '▼'}</Text>
+      </Pressable>
+      {open ? (
+        <View style={styles.dropdownMenu}>
+          {REMINDER_COUNT_OPTIONS.map((option) => (
+            <Pressable
+              key={option}
+              style={[styles.dropdownItem, option === value ? styles.dropdownItemSelected : null]}
+              onPress={() => {
+                onChange(option);
+                setOpen(false);
+              }}
+            >
+              <Text
+                style={[
+                  styles.dropdownItemText,
+                  option === value ? styles.dropdownItemTextSelected : null,
+                ]}
+              >
+                {option} reminders/day
+              </Text>
+            </Pressable>
+          ))}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+function ExerciseRow({
+  label,
+  color,
+  value,
+  onChange,
+}: {
+  label: string;
+  color: string;
+  value: number;
+  onChange: (value: number) => void;
+}) {
+  return (
+    <View style={styles.exercise}>
+      <View style={styles.exerciseLabelWrap}>
+        <View style={[styles.dot, { backgroundColor: color }]} />
+        <Text style={styles.exerciseLabel}>{label}</Text>
+      </View>
+      <View style={styles.exerciseControls}>
+        <Pressable style={styles.softButton} onPress={() => onChange(value - 1)}>
+          <Text style={styles.softButtonText}>-1</Text>
+        </Pressable>
+        <Pressable style={styles.softButton} onPress={() => onChange(value - 5)}>
+          <Text style={styles.softButtonText}>-5</Text>
+        </Pressable>
+        <TextInput
+          value={String(value)}
+          onChangeText={(text) => onChange(Number(text.replace(/[^0-9]/g, '')))}
+          keyboardType="number-pad"
+          style={styles.repInput}
+        />
+        <Pressable style={styles.softButton} onPress={() => onChange(value + 5)}>
+          <Text style={styles.softButtonText}>+5</Text>
+        </Pressable>
+        <Pressable style={styles.softButton} onPress={() => onChange(value + 1)}>
+          <Text style={styles.softButtonText}>+1</Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
+function SmallStat({
+  label,
+  value,
+  accent = false,
+}: {
+  label: string;
+  value: string;
+  accent?: boolean;
+}) {
+  return (
+    <View style={[styles.stat, accent ? styles.statAccent : null]}>
+      <Text style={styles.mutedLabel}>{label}</Text>
+      <Text style={styles.statValue}>{value}</Text>
+    </View>
+  );
+}
+
+function ProgressCard({
+  title,
+  primaryLabel,
+  secondaryLabel,
+  primaryHint,
+  secondaryHint,
+  primaryProgress,
+  secondaryProgress,
+  accentColor,
+}: {
+  title: string;
+  primaryLabel: string;
+  secondaryLabel: string;
+  primaryHint: string;
+  secondaryHint: string;
+  primaryProgress: number;
+  secondaryProgress: number;
+  accentColor: string;
+}) {
+  return (
+    <View style={styles.card}>
+      <Text style={styles.compareTitle}>{title}</Text>
+      <View style={styles.progressBlock}>
+        <View style={styles.progressHeader}>
+          <Text style={styles.progressValue}>{primaryLabel}</Text>
+          <Text style={styles.mutedLabel}>{primaryHint}</Text>
+        </View>
+        <View style={styles.progressTrack}>
+          <View
+            style={[
+              styles.progressFill,
+              { width: `${Math.round(primaryProgress * 100)}%`, backgroundColor: accentColor },
+            ]}
+          />
+        </View>
+      </View>
+      <View style={styles.progressBlock}>
+        <View style={styles.progressHeader}>
+          <Text style={styles.progressValue}>{secondaryLabel}</Text>
+          <Text style={styles.mutedLabel}>{secondaryHint}</Text>
+        </View>
+        <View style={styles.progressTrack}>
+          <View
+            style={[
+              styles.progressFill,
+              {
+                width: `${Math.round(secondaryProgress * 100)}%`,
+                backgroundColor: COLORS.gold,
+              },
+            ]}
+          />
+        </View>
+      </View>
+    </View>
+  );
+}
+
+function BackgroundDecor() {
+  return (
+    <>
+      <View style={styles.blobTop} />
+      <View style={styles.blobBottom} />
+      <View style={styles.blobStripe} />
+    </>
+  );
+}
+
+const styles = StyleSheet.create({
+  flex: { flex: 1 },
+  screen: {
+    flex: 1,
+    backgroundColor: COLORS.bg,
+  },
+  centered: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: COLORS.bg,
+    paddingHorizontal: 24,
+  },
+  scroll: {
+    paddingHorizontal: 18,
+    paddingTop: 14,
+    paddingBottom: 40,
+  },
+  hero: {
+    backgroundColor: COLORS.card,
+    borderRadius: 28,
+    padding: 20,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    gap: 12,
+  },
+  heroRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 12,
+  },
+  eyebrow: {
+    color: COLORS.warning,
+    textTransform: 'uppercase',
+    letterSpacing: 1.2,
+    fontFamily: 'Avenir Next',
+    fontWeight: '700',
+    fontSize: 12,
+    flexShrink: 1,
+  },
+  brand: {
+    color: COLORS.ink,
+    fontFamily: 'Avenir Next',
+    fontWeight: '800',
+    fontSize: 38,
+    lineHeight: 40,
+  },
+  heroCopy: {
+    color: COLORS.muted,
+    fontFamily: 'Georgia',
+    fontSize: 16,
+    lineHeight: 24,
+  },
+  pills: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  pill: {
+    backgroundColor: '#f0e7d7',
+    borderRadius: 999,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  pillAccent: {
+    backgroundColor: '#ffe1d6',
+  },
+  pillText: {
+    color: COLORS.ink,
+    fontFamily: 'Avenir Next',
+    fontWeight: '700',
+    fontSize: 13,
+  },
+  quoteBox: {
+    backgroundColor: '#fff1df',
+    borderRadius: 22,
+    padding: 16,
+    gap: 12,
+  },
+  quoteLabel: {
+    color: COLORS.warning,
+    textTransform: 'uppercase',
+    letterSpacing: 1.1,
+    fontFamily: 'Avenir Next',
+    fontWeight: '700',
+    fontSize: 12,
+  },
+  quoteText: {
+    color: COLORS.ink,
+    fontFamily: 'Georgia',
+    fontSize: 20,
+    lineHeight: 28,
+  },
+  statusCard: {
+    marginTop: 14,
+    backgroundColor: '#eef6ef',
+    borderRadius: 18,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    borderWidth: 1,
+    borderColor: '#cfe3d3',
+  },
+  statusText: {
+    color: COLORS.success,
+    fontFamily: 'Avenir Next',
+    fontWeight: '700',
+    fontSize: 14,
+    lineHeight: 20,
+  },
+  sectionHeader: {
+    marginTop: 26,
+    marginBottom: 12,
+    gap: 4,
+  },
+  sectionTitle: {
+    color: COLORS.ink,
+    fontFamily: 'Avenir Next',
+    fontWeight: '800',
+    fontSize: 24,
+  },
+  sectionCopy: {
+    color: COLORS.muted,
+    fontFamily: 'Georgia',
+    fontSize: 14,
+    lineHeight: 20,
+  },
+  card: {
+    backgroundColor: COLORS.card,
+    borderRadius: 24,
+    padding: 18,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    gap: 16,
+  },
+  tintedCard: {
+    backgroundColor: '#fce2c4',
+  },
+  row: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+  },
+  inline: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  fieldLabel: {
+    color: COLORS.ink,
+    fontFamily: 'Avenir Next',
+    fontWeight: '700',
+    fontSize: 14,
+    marginBottom: 8,
+  },
+  mutedLabel: {
+    color: COLORS.muted,
+    fontFamily: 'Avenir Next',
+    fontWeight: '700',
+    fontSize: 13,
+  },
+  input: {
+    backgroundColor: '#fffdfa',
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    color: COLORS.ink,
+    fontFamily: 'Avenir Next',
+    fontWeight: '600',
+    fontSize: 18,
+    marginBottom: 16,
+  },
+  inlineInput: {
+    flex: 1,
+    marginBottom: 0,
+  },
+  softButton: {
+    backgroundColor: '#efe4d4',
+    borderRadius: 16,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  softButtonText: {
+    color: COLORS.ink,
+    fontFamily: 'Avenir Next',
+    fontWeight: '700',
+    fontSize: 14,
+  },
+  primaryButton: {
+    backgroundColor: COLORS.coral,
+    borderRadius: 16,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+  },
+  primaryButtonWide: {
+    backgroundColor: COLORS.coral,
+    borderRadius: 18,
+    paddingVertical: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 18,
+  },
+  disabledButton: {
+    opacity: 0.45,
+  },
+  primaryButtonText: {
+    color: '#fffaf4',
+    fontFamily: 'Avenir Next',
+    fontWeight: '800',
+    fontSize: 15,
+  },
+  choice: {
+    backgroundColor: '#f2eadf',
+    borderRadius: 999,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  choiceSelected: {
+    backgroundColor: '#ffd9cf',
+    borderColor: COLORS.coral,
+  },
+  choiceText: {
+    color: COLORS.muted,
+    fontFamily: 'Avenir Next',
+    fontWeight: '700',
+    fontSize: 14,
+  },
+  choiceTextSelected: {
+    color: COLORS.coral,
+  },
+  dropdownButton: {
+    backgroundColor: '#fffdfa',
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  dropdownValue: {
+    color: COLORS.ink,
+    fontFamily: 'Avenir Next',
+    fontWeight: '700',
+    fontSize: 16,
+  },
+  dropdownCaret: {
+    color: COLORS.muted,
+    fontFamily: 'Avenir Next',
+    fontWeight: '700',
+    fontSize: 13,
+  },
+  dropdownMenu: {
+    marginTop: 8,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    overflow: 'hidden',
+    backgroundColor: '#fffdf8',
+  },
+  dropdownItem: {
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.border,
+  },
+  dropdownItemSelected: {
+    backgroundColor: '#ffe8dc',
+  },
+  dropdownItemText: {
+    color: COLORS.ink,
+    fontFamily: 'Avenir Next',
+    fontWeight: '700',
+    fontSize: 14,
+  },
+  dropdownItemTextSelected: {
+    color: COLORS.coral,
+  },
+  timeCard: {
+    backgroundColor: '#fffdf8',
+    borderRadius: 18,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    gap: 8,
+  },
+  timeRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 12,
+  },
+  timeValue: {
+    color: COLORS.ink,
+    fontFamily: 'Avenir Next',
+    fontWeight: '800',
+    fontSize: 18,
+  },
+  exercise: {
+    gap: 10,
+  },
+  exerciseLabelWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  dot: {
+    width: 12,
+    height: 12,
+    borderRadius: 99,
+  },
+  exerciseLabel: {
+    color: COLORS.ink,
+    fontFamily: 'Avenir Next',
+    fontWeight: '700',
+    fontSize: 16,
+  },
+  exerciseControls: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  repInput: {
+    flex: 1,
+    backgroundColor: '#fffdfa',
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    textAlign: 'center',
+    color: COLORS.ink,
+    fontFamily: 'Avenir Next',
+    fontWeight: '800',
+    fontSize: 20,
+  },
+  logSummary: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 12,
+  },
+  summaryValue: {
+    color: COLORS.ink,
+    fontFamily: 'Avenir Next',
+    fontWeight: '800',
+    fontSize: 18,
+    marginTop: 4,
+  },
+  grid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 12,
+  },
+  stat: {
+    width: '48%',
+    backgroundColor: COLORS.card,
+    borderRadius: 22,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  statAccent: {
+    backgroundColor: '#ffe4d4',
+  },
+  statValue: {
+    marginTop: 12,
+    color: COLORS.ink,
+    fontFamily: 'Avenir Next',
+    fontWeight: '800',
+    fontSize: 30,
+  },
+  stack: {
+    gap: 12,
+  },
+  progressBlock: {
+    gap: 8,
+  },
+  progressHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 12,
+  },
+  progressValue: {
+    color: COLORS.ink,
+    fontFamily: 'Avenir Next',
+    fontWeight: '800',
+    fontSize: 16,
+  },
+  progressTrack: {
+    height: 12,
+    borderRadius: 999,
+    backgroundColor: '#efe4d4',
+    overflow: 'hidden',
+  },
+  progressFill: {
+    height: '100%',
+    borderRadius: 999,
+  },
+  compareHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 12,
+  },
+  compareTitle: {
+    color: COLORS.ink,
+    fontFamily: 'Avenir Next',
+    fontWeight: '800',
+    fontSize: 18,
+  },
+  compareDelta: {
+    fontFamily: 'Avenir Next',
+    fontWeight: '800',
+    fontSize: 13,
+  },
+  up: {
+    color: COLORS.success,
+  },
+  down: {
+    color: COLORS.warning,
+  },
+  compareCopy: {
+    color: COLORS.muted,
+    fontFamily: 'Georgia',
+    fontSize: 15,
+    lineHeight: 22,
+  },
+  greenCard: {
+    backgroundColor: '#eef4e6',
+  },
+  link: {
+    color: COLORS.coral,
+    fontFamily: 'Avenir Next',
+    fontWeight: '800',
+    fontSize: 14,
+  },
+  calories: {
+    color: COLORS.success,
+    fontFamily: 'Avenir Next',
+    fontWeight: '800',
+    fontSize: 14,
+  },
+  tapHint: {
+    color: COLORS.coral,
+    fontFamily: 'Avenir Next',
+    fontWeight: '700',
+    fontSize: 12,
+  },
+  overlay: {
+    flex: 1,
+    backgroundColor: 'rgba(34, 34, 34, 0.35)',
+    justifyContent: 'center',
+    paddingHorizontal: 18,
+  },
+  detailSheet: {
+    backgroundColor: COLORS.card,
+    borderRadius: 28,
+    padding: 20,
+    gap: 14,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  detailTitle: {
+    color: COLORS.ink,
+    fontFamily: 'Avenir Next',
+    fontWeight: '800',
+    fontSize: 28,
+  },
+  detailStamp: {
+    color: COLORS.muted,
+    fontFamily: 'Georgia',
+    fontSize: 15,
+    lineHeight: 22,
+  },
+  detailRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 12,
+    paddingBottom: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.border,
+  },
+  detailValue: {
+    color: COLORS.ink,
+    fontFamily: 'Avenir Next',
+    fontWeight: '800',
+    fontSize: 18,
+  },
+  loadingCopy: {
+    marginTop: 10,
+    color: COLORS.muted,
+    fontFamily: 'Georgia',
+    fontSize: 16,
+    lineHeight: 24,
+    textAlign: 'center',
+  },
+  blobTop: {
+    position: 'absolute',
+    top: -70,
+    left: -30,
+    width: 220,
+    height: 220,
+    borderRadius: 999,
+    backgroundColor: '#ffd4c2',
+    opacity: 0.75,
+  },
+  blobBottom: {
+    position: 'absolute',
+    right: -30,
+    bottom: -80,
+    width: 240,
+    height: 240,
+    borderRadius: 999,
+    backgroundColor: '#dbe3bf',
+    opacity: 0.8,
+  },
+  blobStripe: {
+    position: 'absolute',
+    top: 160,
+    right: -70,
+    width: 220,
+    height: 60,
+    borderRadius: 999,
+    backgroundColor: '#f0c66a',
+    opacity: 0.24,
+    transform: [{ rotate: '-18deg' }],
+  },
+});
