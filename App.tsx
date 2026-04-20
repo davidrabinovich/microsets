@@ -140,6 +140,7 @@ export default function App() {
   const profile = appData.profile;
   const latestWeight = currentWeightKg(profile, appData.weights);
   const stats = buildDashboardStats(appData.sessions);
+  const notificationsOff = profile ? profile.permissionStatus !== 'granted' : false;
 
   function isReminderNotification(
     notification:
@@ -219,24 +220,28 @@ export default function App() {
           }
 
           const permissionStatus = await getNotificationPermission();
+          const profileForSchedule: Profile = {
+            ...appData.profile,
+            permissionStatus,
+          };
 
           if (permissionStatus !== appData.profile.permissionStatus) {
             const nextData: AppData = {
               ...appData,
-              profile: {
-                ...appData.profile,
-                permissionStatus,
-              },
+              profile: profileForSchedule,
             };
             setAppData(nextData);
             await saveAppData(nextData);
           }
 
           if (permissionStatus === 'granted') {
-            await syncReminderSchedule(appData.profile);
+            const sync = await syncReminderSchedule(profileForSchedule);
+            if (sync.scheduledCount === 0) {
+              setStatusMessage('Notifications are enabled, but no reminders are currently scheduled.');
+            }
           }
 
-          await maybePromptLogSession(appData.profile);
+          await maybePromptLogSession(profileForSchedule);
         })();
       } else {
         setHasShownReminderPrompt(false);
@@ -260,14 +265,20 @@ export default function App() {
       );
 
       if (stored.profile) {
-        const permissionStatus = await getNotificationPermission();
+        let permissionStatus = await getNotificationPermission();
+        if (permissionStatus === 'undetermined') {
+          permissionStatus = await requestNotificationPermission();
+        }
         const nextProfile = {
           ...stored.profile,
           permissionStatus,
         };
 
         if (permissionStatus === 'granted') {
-          await syncReminderSchedule(nextProfile);
+          const sync = await syncReminderSchedule(nextProfile);
+          if (sync.scheduledCount === 0) {
+            setStatusMessage('Notifications are enabled, but no reminders are currently scheduled.');
+          }
         }
 
         if (permissionStatus !== stored.profile.permissionStatus) {
@@ -288,6 +299,42 @@ export default function App() {
     } finally {
       setIsBooting(false);
     }
+  }
+
+  async function handleEnableNotifications() {
+    if (!profile) {
+      return;
+    }
+
+    if (profile.permissionStatus === 'denied') {
+      await Linking.openSettings();
+      return;
+    }
+
+    const permissionStatus = await requestNotificationPermission();
+    const nextProfile: Profile = {
+      ...profile,
+      permissionStatus,
+      updatedAt: new Date().toISOString(),
+    };
+    const nextData: AppData = {
+      ...appData,
+      profile: nextProfile,
+    };
+
+    setAppData(nextData);
+    await saveAppData(nextData);
+
+    if (permissionStatus === 'granted') {
+      const sync = await syncReminderSchedule(nextProfile);
+      setStatusMessage(
+        `Notifications enabled. Scheduled ${sync.scheduledCount} reminders over ${sync.horizonDays} days.`
+      );
+      await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      return;
+    }
+
+    setStatusMessage('Notifications are still off. Enable them in iPhone Settings.');
   }
 
   function updateDraftValue<K extends keyof ProfileDraft>(key: K, value: ProfileDraft[K]) {
@@ -582,6 +629,21 @@ export default function App() {
       <StatusBar style="dark" />
       <BackgroundDecor />
       <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
+        {notificationsOff ? (
+          <View style={styles.warningCard}>
+            <Text style={styles.warningTitle}>Notifications are off</Text>
+            <Text style={styles.warningCopy}>
+              Reminder notifications are currently not working for this app until permissions are enabled.
+            </Text>
+            <Pressable style={styles.warningButton} onPress={handleEnableNotifications}>
+              <Text style={styles.warningButtonText}>
+                {profile?.permissionStatus === 'denied'
+                  ? 'Open iPhone Settings'
+                  : 'Enable notifications'}
+              </Text>
+            </Pressable>
+          </View>
+        ) : null}
         <View style={styles.hero}>
           <View style={styles.heroRow}>
             <Text style={styles.eyebrow}>iPhone-first micro calisthenics</Text>
@@ -1336,6 +1398,41 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     fontSize: 14,
     lineHeight: 20,
+  },
+  warningCard: {
+    marginBottom: 12,
+    backgroundColor: '#fff4de',
+    borderRadius: 18,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    borderWidth: 1,
+    borderColor: '#efc27d',
+    gap: 8,
+  },
+  warningTitle: {
+    color: '#8a4d0d',
+    fontFamily: 'Avenir Next',
+    fontWeight: '800',
+    fontSize: 15,
+  },
+  warningCopy: {
+    color: '#8a4d0d',
+    fontFamily: 'Georgia',
+    fontSize: 14,
+    lineHeight: 20,
+  },
+  warningButton: {
+    alignSelf: 'flex-start',
+    backgroundColor: '#f4d29b',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+  },
+  warningButtonText: {
+    color: '#6c3f12',
+    fontFamily: 'Avenir Next',
+    fontWeight: '800',
+    fontSize: 13,
   },
   sectionHeader: {
     marginTop: 26,
