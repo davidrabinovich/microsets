@@ -5,6 +5,11 @@
       "distribution": "internal",
       "channel": "development"
     },
+    "internal": {
+      "distribution": "internal",
+      "channel": "development",
+      "autoIncrement": true
+    },
     "preview": {
       "distribution": "store",
       "channel": "preview",
