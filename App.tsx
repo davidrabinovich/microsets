@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { StatusBar } from 'expo-status-bar';
 import * as Haptics from 'expo-haptics';
 import * as Notifications from 'expo-notifications';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   Alert,
   AppState,
@@ -85,6 +86,9 @@ const DEFAULT_PROFILE: Profile = {
 const LB_PER_KG = 2.2046226218;
 const KG_PER_LB = 0.45359237;
 const CM_PER_IN = 2.54;
+const REMINDER_PROMPT_KEY = 'move-your-ass/last-prompted-reminder-id/v1';
+
+type AppTab = 'home' | 'log' | 'history' | 'settings';
 
 function progressRatio(current: number, baseline: number) {
   const target = Math.max(current, baseline, 1);
@@ -123,14 +127,13 @@ function zeroCounts(): ExerciseCounts {
 export default function App() {
   const [appData, setAppData] = useState<AppData>(EMPTY_APP_DATA);
   const [isBooting, setIsBooting] = useState(true);
-  const [settingsVisible, setSettingsVisible] = useState(false);
-  const [logPageVisible, setLogPageVisible] = useState(false);
+  const [activeTab, setActiveTab] = useState<AppTab>('home');
   const [profileDraft, setProfileDraft] = useState<ProfileDraft>(createDraft(null));
   const [draftCounts, setDraftCounts] = useState<ExerciseCounts>(zeroCounts());
   const [weightInput, setWeightInput] = useState('');
   const [statusMessage, setStatusMessage] = useState('');
-  const [pendingReminderPrompt, setPendingReminderPrompt] = useState(false);
-  const [hasShownReminderPrompt, setHasShownReminderPrompt] = useState(false);
+  const [pendingReminderId, setPendingReminderId] = useState<string | null>(null);
+  const [lastPromptedReminderId, setLastPromptedReminderId] = useState('');
   const [isSavingProfile, setIsSavingProfile] = useState(false);
   const [isLoggingSession, setIsLoggingSession] = useState(false);
   const [isLoggingWeight, setIsLoggingWeight] = useState(false);
@@ -160,37 +163,76 @@ export default function App() {
     return data && typeof data === 'object' && 'kind' in data && data.kind === 'reminder';
   }
 
+  function reminderNotificationId(
+    notification:
+      | Notifications.Notification
+      | Notifications.NotificationResponse
+      | null
+      | undefined
+  ) {
+    if (!notification) {
+      return null;
+    }
+
+    const request =
+      'notification' in notification ? notification.notification.request : notification.request;
+    const fromData = request.content.data?.reminderToken;
+
+    if (typeof fromData === 'string' && fromData.length > 0) {
+      return fromData;
+    }
+
+    return request.identifier ?? null;
+  }
+
   async function maybePromptLogSession(activeProfile: Profile | null = profile) {
-    if (!activeProfile || hasShownReminderPrompt) {
+    if (!activeProfile) {
       return;
     }
 
-    let shouldPrompt = pendingReminderPrompt;
+    const effectiveLastPromptedId =
+      lastPromptedReminderId || (await AsyncStorage.getItem(REMINDER_PROMPT_KEY)) || '';
+    let reminderId = pendingReminderId;
 
-    if (!shouldPrompt) {
+    if (!reminderId) {
       const lastResponse = await Notifications.getLastNotificationResponseAsync();
-      shouldPrompt = isReminderNotification(lastResponse);
+      if (isReminderNotification(lastResponse)) {
+        reminderId = reminderNotificationId(lastResponse);
+      }
     }
 
-    if (!shouldPrompt) {
+    if (!reminderId) {
       const presented = await Notifications.getPresentedNotificationsAsync();
-      shouldPrompt = presented.some((notification) => isReminderNotification(notification));
+      for (let index = presented.length - 1; index >= 0; index -= 1) {
+        const notification = presented[index];
+
+        if (!isReminderNotification(notification)) {
+          continue;
+        }
+
+        const candidate = reminderNotificationId(notification);
+        if (candidate && candidate !== effectiveLastPromptedId) {
+          reminderId = candidate;
+          break;
+        }
+      }
     }
 
-    if (!shouldPrompt) {
+    if (!reminderId || reminderId === effectiveLastPromptedId) {
       return;
     }
 
-    setPendingReminderPrompt(false);
-    setHasShownReminderPrompt(true);
+    setPendingReminderId(null);
+    setLastPromptedReminderId(reminderId);
+    await AsyncStorage.setItem(REMINDER_PROMPT_KEY, reminderId);
     Alert.alert(
-      'Want to log a session now?',
-      'You got a workout reminder. Log a quick set while it is fresh?',
+      'Reminder check-in',
+      'You just got a workout reminder. Want to log a quick session now?',
       [
         { text: 'Not now', style: 'cancel' },
         {
           text: 'Log session',
-          onPress: () => setLogPageVisible(true),
+          onPress: () => setActiveTab('log'),
         },
       ]
     );
@@ -203,13 +245,13 @@ export default function App() {
   useEffect(() => {
     const receivedSubscription = Notifications.addNotificationReceivedListener((notification) => {
       if (isReminderNotification(notification)) {
-        setPendingReminderPrompt(true);
+        setPendingReminderId(reminderNotificationId(notification));
       }
     });
     const responseSubscription =
       Notifications.addNotificationResponseReceivedListener((response) => {
         if (isReminderNotification(response)) {
-          setPendingReminderPrompt(true);
+          setPendingReminderId(reminderNotificationId(response));
         }
       });
     const appStateSubscription = AppState.addEventListener('change', (state) => {
@@ -243,8 +285,6 @@ export default function App() {
 
           await maybePromptLogSession(profileForSchedule);
         })();
-      } else {
-        setHasShownReminderPrompt(false);
       }
     });
 
@@ -253,11 +293,13 @@ export default function App() {
       responseSubscription.remove();
       appStateSubscription.remove();
     };
-  }, [appData, hasShownReminderPrompt, pendingReminderPrompt, profile]);
+  }, [appData, lastPromptedReminderId, pendingReminderId, profile]);
 
   async function hydrate() {
     try {
       const stored = await loadAppData();
+      const storedPromptId = await AsyncStorage.getItem(REMINDER_PROMPT_KEY);
+      setLastPromptedReminderId(storedPromptId ?? '');
       setAppData(stored);
       setProfileDraft(createDraft(stored.profile));
       setWeightInput(
@@ -444,7 +486,7 @@ export default function App() {
           'Saved the setup, but notifications are still off. Enable them in iPhone Settings when you want the nudges.'
         );
       }
-      setSettingsVisible(false);
+      setActiveTab('home');
       await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     } catch (error) {
       console.error(error);
@@ -487,7 +529,7 @@ export default function App() {
 
       setAppData(nextData);
       setDraftCounts(zeroCounts());
-      setLogPageVisible(false);
+      setActiveTab('home');
       await saveAppData(nextData);
 
       const nextStats = buildDashboardStats(nextData.sessions);
@@ -628,246 +670,231 @@ export default function App() {
     <SafeAreaView style={styles.screen}>
       <StatusBar style="dark" />
       <BackgroundDecor />
-      <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
-        {notificationsOff ? (
-          <View style={styles.warningCard}>
-            <Text style={styles.warningTitle}>Notifications are off</Text>
-            <Text style={styles.warningCopy}>
-              Reminder notifications are currently not working for this app until permissions are enabled.
-            </Text>
-            <Pressable style={styles.warningButton} onPress={handleEnableNotifications}>
-              <Text style={styles.warningButtonText}>
-                {profile?.permissionStatus === 'denied'
-                  ? 'Open iPhone Settings'
-                  : 'Enable notifications'}
+      {activeTab === 'home' ? (
+        <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
+          {notificationsOff ? (
+            <View style={styles.warningCard}>
+              <Text style={styles.warningTitle}>Notifications are off</Text>
+              <Text style={styles.warningCopy}>
+                Reminder notifications are currently not working for this app until permissions are enabled.
               </Text>
-            </Pressable>
-          </View>
-        ) : null}
-        <View style={styles.hero}>
-          <View style={styles.heroRow}>
-            <Text style={styles.eyebrow}>iPhone-first micro calisthenics</Text>
-            <Pressable style={styles.softButton} onPress={() => setSettingsVisible(true)}>
-              <Text style={styles.softButtonText}>Edit setup</Text>
-            </Pressable>
-          </View>
-          <Text style={styles.brand}>Move Your Ass</Text>
-          <Text style={styles.heroCopy}>
-            Fast reps, sharp reminders, no backend clutter. Open it, log it, move on.
-          </Text>
-          <View style={styles.pills}>
-            <Pill label={`${profile.reminderCount} nudges / day`} accent />
-            <Pill label={permissionLabel} />
-            <Pill label="Random 9 AM - 9 PM" />
-          </View>
-          <View style={styles.row}>
-            <Pressable style={styles.softButton} onPress={handleTestReminder}>
-              <Text style={styles.softButtonText}>Test reminder</Text>
-            </Pressable>
-            <Pressable style={styles.softButton} onPress={handleShareExport} disabled={isSharing}>
-              <Text style={styles.softButtonText}>{isSharing ? 'Sharing...' : 'Share export'}</Text>
-            </Pressable>
-          </View>
-        </View>
-
-        {statusMessage ? (
-          <View style={styles.statusCard}>
-            <Text style={styles.statusText}>{statusMessage}</Text>
-          </View>
-        ) : null}
-
-        <SectionTitle
-          title="Session logging"
-          subtitle="Logging lives on its own page so this dashboard stays clean."
-        />
-        <View style={styles.card}>
-          <Text style={styles.compareCopy}>
-            Track your reps in a dedicated logger page with quick +/- buttons and manual entry.
-          </Text>
-          <Pressable style={styles.primaryButtonWide} onPress={() => setLogPageVisible(true)}>
-            <Text style={styles.primaryButtonText}>Open log page</Text>
-          </Pressable>
-        </View>
-
-        <SectionTitle
-          title="Scoreboard"
-          subtitle="Local-first stats for habit building, not gym-bro chaos."
-        />
-        <View style={styles.grid}>
-          <SmallStat label="Total reps" value={String(stats.totalReps)} accent />
-          <SmallStat label="Calories" value={stats.totalCalories.toFixed(1)} />
-          <SmallStat label="Current streak" value={`${stats.currentStreak}d`} />
-          <SmallStat label="Best streak" value={`${stats.longestStreak}d`} />
-        </View>
-
-        <SectionTitle
-          title="Momentum"
-          subtitle="Today and this week compared to your own running averages."
-        />
-        <View style={styles.stack}>
-          <ProgressCard
-            title="Today"
-            primaryLabel={`${stats.todayReps} reps`}
-            secondaryLabel={`${stats.todayCalories.toFixed(1)} cal`}
-            primaryHint={`Avg day: ${stats.dailyAverageReps.toFixed(1)} reps`}
-            secondaryHint={`Avg day: ${stats.dailyAverageCalories.toFixed(1)} cal`}
-            primaryProgress={progressRatio(stats.todayReps, stats.dailyAverageReps)}
-            secondaryProgress={progressRatio(
-              stats.todayCalories,
-              stats.dailyAverageCalories
-            )}
-            accentColor={COLORS.coral}
-          />
-          <ProgressCard
-            title="This week"
-            primaryLabel={`${stats.currentWeekTotal} reps`}
-            secondaryLabel={`${stats.weekCalories.toFixed(1)} cal`}
-            primaryHint={`Avg week: ${stats.weeklyAverageReps.toFixed(1)} reps`}
-            secondaryHint={`Avg week: ${stats.weeklyAverageCalories.toFixed(1)} cal`}
-            primaryProgress={progressRatio(
-              stats.currentWeekTotal,
-              stats.weeklyAverageReps
-            )}
-            secondaryProgress={progressRatio(
-              stats.weekCalories,
-              stats.weeklyAverageCalories
-            )}
-            accentColor={COLORS.olive}
-          />
-        </View>
-
-        <SectionTitle
-          title="Comparisons"
-          subtitle="Your current pace versus your running averages."
-        />
-        <View style={styles.stack}>
-          {stats.comparisons.map((comparison) => (
-            <View key={comparison.label} style={styles.card}>
-              <View style={styles.compareHeader}>
-                <Text style={styles.compareTitle}>{comparison.label}</Text>
-                <Text
-                  style={[
-                    styles.compareDelta,
-                    comparison.delta >= 0 ? styles.up : styles.down,
-                  ]}
-                >
-                  {comparison.delta >= 0 ? 'Above' : 'Below'} avg by{' '}
-                  {Math.abs(comparison.delta).toFixed(0)}%
+              <Pressable style={styles.warningButton} onPress={handleEnableNotifications}>
+                <Text style={styles.warningButtonText}>
+                  {profile.permissionStatus === 'denied'
+                    ? 'Open iPhone Settings'
+                    : 'Enable notifications'}
                 </Text>
-              </View>
-              <Text style={styles.compareCopy}>
-                {comparison.current} reps now vs {comparison.average.toFixed(1)} average
-                {comparison.previous !== null ? ` and ${comparison.previous} last period.` : '.'}
-              </Text>
+              </Pressable>
             </View>
-          ))}
-          <View style={[styles.card, styles.greenCard]}>
-            <Text style={styles.compareTitle}>Rolling 6-month check</Text>
-            <Text style={styles.compareCopy}>
-              This week is at {stats.currentWeekTotal} reps against a 6-month weekly average
-              of {stats.rollingWeeklyAverage.toFixed(1)}.
-            </Text>
-          </View>
-        </View>
-
-        <SectionTitle
-          title="Weight & cadence"
-          subtitle="Keep calorie estimates honest and reminders randomized."
-        />
-        <View style={styles.card}>
-          <Text style={styles.fieldLabel}>Current weight (lb)</Text>
-          <View style={styles.inline}>
-            <TextInput
-              value={weightInput}
-              onChangeText={setWeightInput}
-              keyboardType="decimal-pad"
-              placeholder="180"
-              placeholderTextColor="#9d8f83"
-              style={[styles.input, styles.inlineInput]}
-            />
-            <Pressable
-              style={styles.softButton}
-              onPress={handleLogWeight}
-              disabled={isLoggingWeight}
-            >
-              <Text style={styles.softButtonText}>
-                {isLoggingWeight ? 'Saving...' : 'Update'}
-              </Text>
-            </Pressable>
-          </View>
-          <View style={styles.pills}>
-            <Pill label={`${profile.reminderCount} reminders/day`} />
-            <Pill label="Randomized 9 AM - 9 PM" />
-          </View>
-          <Text style={styles.compareCopy}>
-            Calories use a MET-based estimate from reps + body weight: push-ups (8 MET, ~2s),
-            pull-ups (8.5 MET, ~3s), squats (5.5 MET, ~2s).
-          </Text>
-          {profile.permissionStatus === 'denied' ? (
-            <Pressable onPress={() => void Linking.openSettings()}>
-              <Text style={styles.link}>Open iPhone notification settings</Text>
-            </Pressable>
           ) : null}
-        </View>
-
-        <SectionTitle title="Recent history" subtitle="Newest sessions first." />
-        <View style={styles.stack}>
-          {appData.sessions.length === 0 ? (
-            <View style={styles.card}>
-              <Text style={styles.compareCopy}>
-                Your first logged set will show up here. Start small, then stack the streak.
-              </Text>
+          <View style={styles.hero}>
+            <View style={styles.heroRow}>
+              <Text style={styles.eyebrow}>Today</Text>
+              <Pressable style={styles.softButton} onPress={() => setActiveTab('settings')}>
+                <Text style={styles.softButtonText}>Settings</Text>
+              </Pressable>
             </View>
-          ) : (
-            appData.sessions.slice(0, 8).map((session) => (
-              <Pressable
-                key={session.id}
-                style={styles.card}
-                onPress={() => setSelectedSession(session)}
-              >
+            <Text style={styles.brand}>Move Your Ass</Text>
+            <Text style={styles.heroCopy}>
+              Fast reps, sharp reminders, clean tracking. Log quickly and get back to your day.
+            </Text>
+            <View style={styles.pills}>
+              <Pill label={`${profile.reminderCount} nudges / day`} accent />
+              <Pill label={permissionLabel} />
+              <Pill label="Random 9 AM - 9 PM" />
+            </View>
+            <View style={styles.row}>
+              <Pressable style={styles.primaryButton} onPress={() => setActiveTab('log')}>
+                <Text style={styles.primaryButtonText}>Log now</Text>
+              </Pressable>
+              <Pressable style={styles.softButton} onPress={handleTestReminder}>
+                <Text style={styles.softButtonText}>Test reminder</Text>
+              </Pressable>
+              <Pressable style={styles.softButton} onPress={handleShareExport} disabled={isSharing}>
+                <Text style={styles.softButtonText}>{isSharing ? 'Sharing...' : 'Share export'}</Text>
+              </Pressable>
+            </View>
+          </View>
+
+          {statusMessage ? (
+            <View style={styles.statusCard}>
+              <Text style={styles.statusText}>{statusMessage}</Text>
+            </View>
+          ) : null}
+
+          <SectionTitle
+            title="Scoreboard"
+            subtitle="Local-first stats for habit building, not gym-bro chaos."
+          />
+          <View style={styles.grid}>
+            <SmallStat label="Total reps" value={String(stats.totalReps)} accent />
+            <SmallStat label="Calories" value={stats.totalCalories.toFixed(1)} />
+            <SmallStat label="Current streak" value={`${stats.currentStreak}d`} />
+            <SmallStat label="Best streak" value={`${stats.longestStreak}d`} />
+          </View>
+
+          <SectionTitle
+            title="Momentum"
+            subtitle="Today and this week compared to your own running averages."
+          />
+          <View style={styles.stack}>
+            <ProgressCard
+              title="Today"
+              primaryLabel={`${stats.todayReps} reps`}
+              secondaryLabel={`${stats.todayCalories.toFixed(1)} cal`}
+              primaryHint={`Avg day: ${stats.dailyAverageReps.toFixed(1)} reps`}
+              secondaryHint={`Avg day: ${stats.dailyAverageCalories.toFixed(1)} cal`}
+              primaryProgress={progressRatio(stats.todayReps, stats.dailyAverageReps)}
+              secondaryProgress={progressRatio(
+                stats.todayCalories,
+                stats.dailyAverageCalories
+              )}
+              accentColor={COLORS.coral}
+            />
+            <ProgressCard
+              title="This week"
+              primaryLabel={`${stats.currentWeekTotal} reps`}
+              secondaryLabel={`${stats.weekCalories.toFixed(1)} cal`}
+              primaryHint={`Avg week: ${stats.weeklyAverageReps.toFixed(1)} reps`}
+              secondaryHint={`Avg week: ${stats.weeklyAverageCalories.toFixed(1)} cal`}
+              primaryProgress={progressRatio(
+                stats.currentWeekTotal,
+                stats.weeklyAverageReps
+              )}
+              secondaryProgress={progressRatio(
+                stats.weekCalories,
+                stats.weeklyAverageCalories
+              )}
+              accentColor={COLORS.olive}
+            />
+          </View>
+
+          <SectionTitle
+            title="Comparisons"
+            subtitle="Your current pace versus your running averages."
+          />
+          <View style={styles.stack}>
+            {stats.comparisons.map((comparison) => (
+              <View key={comparison.label} style={styles.card}>
                 <View style={styles.compareHeader}>
-                  <Text style={styles.compareTitle}>{formatSessionStamp(session.timestamp)}</Text>
-                  <Text style={styles.calories}>{session.calories.toFixed(1)} cal</Text>
+                  <Text style={styles.compareTitle}>{comparison.label}</Text>
+                  <Text
+                    style={[
+                      styles.compareDelta,
+                      comparison.delta >= 0 ? styles.up : styles.down,
+                    ]}
+                  >
+                    {comparison.delta >= 0 ? 'Above' : 'Below'} avg by{' '}
+                    {Math.abs(comparison.delta).toFixed(0)}%
+                  </Text>
                 </View>
                 <Text style={styles.compareCopy}>
-                  {session.counts.pushUps} push-ups - {session.counts.pullUps} pull-ups -{' '}
-                  {session.counts.squats} squats
+                  {comparison.current} reps now vs {comparison.average.toFixed(1)} average
+                  {comparison.previous !== null ? ` and ${comparison.previous} last period.` : '.'}
                 </Text>
-                <Text style={styles.tapHint}>Tap for details</Text>
+              </View>
+            ))}
+            <View style={[styles.card, styles.greenCard]}>
+              <Text style={styles.compareTitle}>Rolling 6-month check</Text>
+              <Text style={styles.compareCopy}>
+                This week is at {stats.currentWeekTotal} reps against a 6-month weekly average
+                of {stats.rollingWeeklyAverage.toFixed(1)}.
+              </Text>
+            </View>
+          </View>
+
+          <SectionTitle
+            title="Weight & cadence"
+            subtitle="Keep calorie estimates honest and reminders randomized."
+          />
+          <View style={styles.card}>
+            <Text style={styles.fieldLabel}>Current weight (lb)</Text>
+            <View style={styles.inline}>
+              <TextInput
+                value={weightInput}
+                onChangeText={setWeightInput}
+                keyboardType="decimal-pad"
+                placeholder="180"
+                placeholderTextColor="#9d8f83"
+                style={[styles.input, styles.inlineInput]}
+              />
+              <Pressable
+                style={styles.softButton}
+                onPress={handleLogWeight}
+                disabled={isLoggingWeight}
+              >
+                <Text style={styles.softButtonText}>
+                  {isLoggingWeight ? 'Saving...' : 'Update'}
+                </Text>
               </Pressable>
-            ))
-          )}
-        </View>
-      </ScrollView>
-      <Modal visible={logPageVisible} animationType="slide">
-        <SafeAreaView style={styles.screen}>
-          <BackgroundDecor />
-          <LogSessionSheet
-            counts={draftCounts}
-            calories={previewCalories}
-            isSaving={isLoggingSession}
-            onCountChange={updateExercise}
-            onSave={handleLogSession}
-            onClose={() => setLogPageVisible(false)}
-          />
-        </SafeAreaView>
-      </Modal>
-      <Modal visible={settingsVisible} animationType="slide">
-        <SafeAreaView style={styles.screen}>
-          <BackgroundDecor />
-          <SetupSheet
-            draft={profileDraft}
-            isSaving={isSavingProfile}
-            onDraftChange={updateDraftValue}
-            onReminderCountChange={updateReminderCount}
-            onSave={handleSaveProfile}
-            onClose={() => {
-              setProfileDraft(createDraft(profile));
-              setSettingsVisible(false);
-            }}
-          />
-        </SafeAreaView>
-      </Modal>
+            </View>
+            <View style={styles.pills}>
+              <Pill label={`${profile.reminderCount} reminders/day`} />
+              <Pill label="Randomized 9 AM - 9 PM" />
+            </View>
+            <Text style={styles.compareCopy}>
+              Calories use a MET-based estimate from reps + body weight: push-ups (8 MET, ~2s),
+              pull-ups (8.5 MET, ~3s), squats (5.5 MET, ~2s).
+            </Text>
+            {profile.permissionStatus === 'denied' ? (
+              <Pressable onPress={() => void Linking.openSettings()}>
+                <Text style={styles.link}>Open iPhone notification settings</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        </ScrollView>
+      ) : null}
+      {activeTab === 'log' ? (
+        <LogSessionSheet
+          counts={draftCounts}
+          calories={previewCalories}
+          isSaving={isLoggingSession}
+          onCountChange={updateExercise}
+          onSave={handleLogSession}
+        />
+      ) : null}
+      {activeTab === 'history' ? (
+        <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
+          <SectionTitle title="Recent history" subtitle="Newest sessions first." />
+          <View style={styles.stack}>
+            {appData.sessions.length === 0 ? (
+              <View style={styles.card}>
+                <Text style={styles.compareCopy}>
+                  Your first logged set will show up here. Start small, then stack the streak.
+                </Text>
+              </View>
+            ) : (
+              appData.sessions.slice(0, 16).map((session) => (
+                <Pressable
+                  key={session.id}
+                  style={styles.card}
+                  onPress={() => setSelectedSession(session)}
+                >
+                  <View style={styles.compareHeader}>
+                    <Text style={styles.compareTitle}>{formatSessionStamp(session.timestamp)}</Text>
+                    <Text style={styles.calories}>{session.calories.toFixed(1)} cal</Text>
+                  </View>
+                  <Text style={styles.compareCopy}>
+                    {session.counts.pushUps} push-ups - {session.counts.pullUps} pull-ups -{' '}
+                    {session.counts.squats} squats
+                  </Text>
+                  <Text style={styles.tapHint}>Tap for details</Text>
+                </Pressable>
+              ))
+            )}
+          </View>
+        </ScrollView>
+      ) : null}
+      {activeTab === 'settings' ? (
+        <SetupSheet
+          draft={profileDraft}
+          isSaving={isSavingProfile}
+          onDraftChange={updateDraftValue}
+          onReminderCountChange={updateReminderCount}
+          onSave={handleSaveProfile}
+        />
+      ) : null}
+      <BottomTabBar activeTab={activeTab} onChange={setActiveTab} />
       <Modal visible={selectedSession !== null} transparent animationType="fade">
         <View style={styles.overlay}>
           <View style={styles.detailSheet}>
@@ -1024,7 +1051,7 @@ function LogSessionSheet({
   isSaving: boolean;
   onCountChange: (key: keyof ExerciseCounts, value: number) => void;
   onSave: () => void;
-  onClose: () => void;
+  onClose?: () => void;
 }) {
   return (
     <KeyboardAvoidingView
@@ -1035,9 +1062,11 @@ function LogSessionSheet({
         <View style={styles.hero}>
           <View style={styles.heroRow}>
             <Text style={styles.eyebrow}>Session logger</Text>
-            <Pressable style={styles.softButton} onPress={onClose}>
-              <Text style={styles.softButtonText}>Close</Text>
-            </Pressable>
+            {onClose ? (
+              <Pressable style={styles.softButton} onPress={onClose}>
+                <Text style={styles.softButtonText}>Close</Text>
+              </Pressable>
+            ) : null}
           </View>
           <Text style={styles.brand}>Log Session</Text>
           <Text style={styles.heroCopy}>
@@ -1286,6 +1315,56 @@ function BackgroundDecor() {
       <View style={styles.blobBottom} />
       <View style={styles.blobStripe} />
     </>
+  );
+}
+
+function BottomTabBar({
+  activeTab,
+  onChange,
+}: {
+  activeTab: AppTab;
+  onChange: (tab: AppTab) => void;
+}) {
+  return (
+    <View style={styles.tabBar}>
+      <TabItem
+        label="Home"
+        active={activeTab === 'home'}
+        onPress={() => onChange('home')}
+      />
+      <TabItem
+        label="Log"
+        active={activeTab === 'log'}
+        onPress={() => onChange('log')}
+      />
+      <TabItem
+        label="History"
+        active={activeTab === 'history'}
+        onPress={() => onChange('history')}
+      />
+      <TabItem
+        label="Settings"
+        active={activeTab === 'settings'}
+        onPress={() => onChange('settings')}
+      />
+    </View>
+  );
+}
+
+function TabItem({
+  label,
+  active,
+  onPress,
+}: {
+  label: string;
+  active: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable style={styles.tabItem} onPress={onPress}>
+      <Text style={[styles.tabText, active ? styles.tabTextActive : null]}>{label}</Text>
+      {active ? <View style={styles.tabUnderline} /> : null}
+    </Pressable>
   );
 }
 
@@ -1778,6 +1857,38 @@ const styles = StyleSheet.create({
     fontFamily: 'Avenir Next',
     fontWeight: '700',
     fontSize: 12,
+  },
+  tabBar: {
+    flexDirection: 'row',
+    backgroundColor: '#fff7ec',
+    borderTopWidth: 1,
+    borderTopColor: COLORS.border,
+    paddingTop: 8,
+    paddingBottom: 10,
+    paddingHorizontal: 8,
+  },
+  tabItem: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 8,
+    gap: 6,
+  },
+  tabText: {
+    color: COLORS.muted,
+    fontFamily: 'Avenir Next',
+    fontWeight: '700',
+    fontSize: 12,
+  },
+  tabTextActive: {
+    color: COLORS.coral,
+    fontWeight: '800',
+  },
+  tabUnderline: {
+    width: 24,
+    height: 3,
+    borderRadius: 999,
+    backgroundColor: COLORS.coral,
   },
   overlay: {
     flex: 1,

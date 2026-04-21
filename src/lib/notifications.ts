@@ -48,7 +48,8 @@ export function pickPreviewMessage(tone: ToneLevel, previous?: string) {
 export async function scheduleTestNotification(tone: ToneLevel, message?: string) {
   return Notifications.scheduleNotificationAsync({
     content: {
-      title: 'Move Your Ass',
+      title: 'Workout Reminder',
+      subtitle: 'Move Your Ass',
       body: message ?? pickMotivation(tone),
       data: {
         kind: 'test-reminder',
@@ -128,10 +129,12 @@ export async function syncReminderSchedule(profile: Profile) {
 
       await Notifications.scheduleNotificationAsync({
         content: {
-          title: 'Move Your Ass',
+          title: 'Workout Reminder',
+          subtitle: 'Move Your Ass',
           body: message,
           data: {
             kind: 'reminder',
+            reminderToken: `${reminderDate.toISOString()}-${dayOffset}`,
           },
         },
         trigger: {
