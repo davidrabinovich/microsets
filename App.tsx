@@ -97,7 +97,7 @@ const KG_PER_LB = 0.45359237;
 const CM_PER_IN = 2.54;
 const REMINDER_PROMPT_KEY = 'move-your-ass/last-prompted-reminder-id/v1';
 
-type AppTab = 'home' | 'highlights' | 'settings';
+type AppTab = 'home' | 'stats' | 'history' | 'settings';
 type AuthMode = 'login' | 'signup';
 
 type AuthDraft = {
@@ -223,6 +223,7 @@ export default function App() {
   const [isSavingUsername, setIsSavingUsername] = useState(false);
   const [isSigningOut, setIsSigningOut] = useState(false);
   const [isAuthBooting, setIsAuthBooting] = useState(true);
+  const [isLogSuccessVisible, setIsLogSuccessVisible] = useState(false);
   const contentOpacity = useState(() => new Animated.Value(1))[0];
   const contentTranslateY = useState(() => new Animated.Value(0))[0];
   const logFabScale = useState(() => new Animated.Value(1))[0];
@@ -927,8 +928,6 @@ export default function App() {
 
       setAppData(nextData);
       setDraftCounts(zeroCounts());
-      setActiveTab('home');
-      setIsLogSheetOpen(false);
       await saveAppData(nextData);
 
       const nextStats = buildDashboardStats(nextData.sessions);
@@ -936,11 +935,17 @@ export default function App() {
         getMilestoneMessage(nextStats.currentStreak, nextStats.longestStreak) ??
           `Logged ${reps} reps and about ${calories.toFixed(1)} calories.`
       );
+      setIsLogSuccessVisible(true);
+      await new Promise((resolve) => setTimeout(resolve, 720));
+      setIsLogSuccessVisible(false);
+      setActiveTab('home');
+      setIsLogSheetOpen(false);
       await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     } catch (error) {
       console.error(error);
       Alert.alert('Could not log the session', 'Try again in a moment.');
     } finally {
+      setIsLogSuccessVisible(false);
       setIsLoggingSession(false);
     }
   }
@@ -1071,8 +1076,8 @@ export default function App() {
               <Pressable style={styles.primaryButton} onPress={() => setIsLogSheetOpen(true)}>
                 <Text style={styles.primaryButtonText}>Log workout</Text>
               </Pressable>
-              <Pressable style={styles.softButton} onPress={() => setActiveTab('highlights')}>
-                <Text style={styles.softButtonText}>Open Highlights</Text>
+              <Pressable style={styles.softButton} onPress={() => setActiveTab('stats')}>
+                <Text style={styles.softButtonText}>Open Stats</Text>
               </Pressable>
             </View>
           </View>
@@ -1162,7 +1167,7 @@ export default function App() {
         </ScrollView>
         </Animated.View>
       ) : null}
-      {activeTab === 'highlights' ? (
+      {activeTab === 'stats' ? (
         <Animated.View
           style={{
             flex: 1,
@@ -1172,9 +1177,44 @@ export default function App() {
         >
         <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
           <SectionTitle
-            title="All metrics"
+            title="Stats"
             subtitle="A full table view of all workouts and your tracked set."
           />
+          <SectionTitle
+            title="Momentum"
+            subtitle="Totals compared against your own running averages."
+          />
+          <View style={styles.stack}>
+            <ProgressCard
+              title="Today"
+              primaryLabel={`${stats.todayReps} reps`}
+              secondaryLabel={`${stats.todayCalories.toFixed(1)} cal`}
+              primaryHint={`Avg day: ${stats.dailyAverageReps.toFixed(1)} reps`}
+              secondaryHint={`Avg day: ${stats.dailyAverageCalories.toFixed(1)} cal`}
+              primaryProgress={progressRatio(stats.todayReps, stats.dailyAverageReps)}
+              secondaryProgress={progressRatio(
+                stats.todayCalories,
+                stats.dailyAverageCalories
+              )}
+              accentColor={COLORS.coral}
+            />
+            <ProgressCard
+              title="This week"
+              primaryLabel={`${stats.currentWeekTotal} reps`}
+              secondaryLabel={`${stats.weekCalories.toFixed(1)} cal`}
+              primaryHint={`Avg week: ${stats.weeklyAverageReps.toFixed(1)} reps`}
+              secondaryHint={`Avg week: ${stats.weeklyAverageCalories.toFixed(1)} cal`}
+              primaryProgress={progressRatio(
+                stats.currentWeekTotal,
+                stats.weeklyAverageReps
+              )}
+              secondaryProgress={progressRatio(
+                stats.weekCalories,
+                stats.weeklyAverageCalories
+              )}
+              accentColor={COLORS.olive}
+            />
+          </View>
           <View style={styles.card}>
             <Text style={styles.compareTitle}>All workouts (catalog)</Text>
             {ALL_WORKOUTS_TABLE.map((workout) => (
@@ -1225,36 +1265,48 @@ export default function App() {
               </Text>
             </View>
           </View>
-          <SectionTitle title="Recent history" subtitle="Newest sessions first." />
-          <View style={styles.stack}>
-            {appData.sessions.length === 0 ? (
-              <View style={styles.card}>
-                <Text style={styles.compareCopy}>
-                  Your first logged set will show up here. Start small, then stack the streak.
-                </Text>
-              </View>
-            ) : (
-              appData.sessions.slice(0, 16).map((session) => (
-                <Pressable
-                  key={session.id}
-                  style={styles.card}
-                  onPress={() => setSelectedSession(session)}
-                >
-                  <View style={styles.compareHeader}>
-                    <Text style={styles.compareTitle}>{formatSessionStamp(session.timestamp)}</Text>
-                    <Text style={styles.calories}>{session.calories.toFixed(1)} cal</Text>
-                  </View>
-                  <Text style={styles.compareCopy}>
-                    {Object.entries(session.counts)
-                      .map(([key, value]) => `${value} ${workoutLabelFor(key).toLowerCase()}`)
-                      .join(' - ')}
-                  </Text>
-                  <Text style={styles.tapHint}>Tap for details</Text>
-                </Pressable>
-              ))
-            )}
-          </View>
         </ScrollView>
+        </Animated.View>
+      ) : null}
+      {activeTab === 'history' ? (
+        <Animated.View
+          style={{
+            flex: 1,
+            opacity: contentOpacity,
+            transform: [{ translateY: contentTranslateY }],
+          }}
+        >
+          <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
+            <SectionTitle title="History" subtitle="Your former logs, newest first." />
+            <View style={styles.stack}>
+              {appData.sessions.length === 0 ? (
+                <View style={styles.card}>
+                  <Text style={styles.compareCopy}>
+                    Your first logged set will show up here. Start small, then stack the streak.
+                  </Text>
+                </View>
+              ) : (
+                appData.sessions.slice(0, 24).map((session) => (
+                  <Pressable
+                    key={session.id}
+                    style={styles.card}
+                    onPress={() => setSelectedSession(session)}
+                  >
+                    <View style={styles.compareHeader}>
+                      <Text style={styles.compareTitle}>{formatSessionStamp(session.timestamp)}</Text>
+                      <Text style={styles.calories}>{session.calories.toFixed(1)} cal</Text>
+                    </View>
+                    <Text style={styles.compareCopy}>
+                      {Object.entries(session.counts)
+                        .map(([key, value]) => `${value} ${workoutLabelFor(key).toLowerCase()}`)
+                        .join(' - ')}
+                    </Text>
+                    <Text style={styles.tapHint}>Tap for details</Text>
+                  </Pressable>
+                ))
+              )}
+            </View>
+          </ScrollView>
         </Animated.View>
       ) : null}
       {activeTab === 'settings' ? (
@@ -1289,7 +1341,11 @@ export default function App() {
             onCountChange={updateExercise}
             onSave={handleLogSession}
             workouts={trackedWorkouts}
-            onClose={() => setIsLogSheetOpen(false)}
+            showSuccess={isLogSuccessVisible}
+            onClose={() => {
+              setIsLogSuccessVisible(false);
+              setIsLogSheetOpen(false);
+            }}
           />
         </SafeAreaView>
       </Modal>
@@ -1666,6 +1722,7 @@ function LogSessionSheet({
   onSave,
   onClose,
   workouts,
+  showSuccess,
 }: {
   counts: ExerciseCounts;
   calories: number;
@@ -1674,7 +1731,34 @@ function LogSessionSheet({
   onSave: () => void;
   onClose?: () => void;
   workouts: { key: string; label: string; color: string }[];
+  showSuccess: boolean;
 }) {
+  const successScale = useState(() => new Animated.Value(0.6))[0];
+  const successOpacity = useState(() => new Animated.Value(0))[0];
+
+  useEffect(() => {
+    if (!showSuccess) {
+      successOpacity.setValue(0);
+      successScale.setValue(0.6);
+      return;
+    }
+
+    Animated.parallel([
+      Animated.timing(successOpacity, {
+        toValue: 1,
+        duration: 220,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+      Animated.spring(successScale, {
+        toValue: 1,
+        friction: 6,
+        tension: 75,
+        useNativeDriver: true,
+      }),
+    ]).start();
+  }, [showSuccess, successOpacity, successScale]);
+
   return (
     <KeyboardAvoidingView
       style={styles.flex}
@@ -1722,6 +1806,19 @@ function LogSessionSheet({
             </Pressable>
           </View>
         </View>
+        {showSuccess ? (
+          <Animated.View
+            style={[
+              styles.logSuccessChip,
+              {
+                opacity: successOpacity,
+                transform: [{ scale: successScale }],
+              },
+            ]}
+          >
+            <Text style={styles.logSuccessText}>Logged successfully ✓</Text>
+          </Animated.View>
+        ) : null}
       </ScrollView>
     </KeyboardAvoidingView>
   );
@@ -1813,7 +1910,7 @@ function ReminderCountDropdown({
     <View>
       <Pressable style={styles.dropdownButton} onPress={() => setOpen((current) => !current)}>
         <Text style={styles.dropdownValue}>{value} reminders/day</Text>
-        <Text style={styles.dropdownCaret}>{open ? '▲' : '▼'}</Text>
+        <Text style={styles.dropdownCaret}>{open ? '^' : 'v'}</Text>
       </Pressable>
       {open ? (
         <View style={styles.dropdownMenu}>
@@ -1900,6 +1997,25 @@ function ExerciseRow({
   value: number;
   onChange: (value: number) => void;
 }) {
+  const repPulse = useState(() => new Animated.Value(1))[0];
+
+  useEffect(() => {
+    Animated.sequence([
+      Animated.spring(repPulse, {
+        toValue: 1.06,
+        friction: 7,
+        tension: 90,
+        useNativeDriver: true,
+      }),
+      Animated.spring(repPulse, {
+        toValue: 1,
+        friction: 7,
+        tension: 90,
+        useNativeDriver: true,
+      }),
+    ]).start();
+  }, [value, repPulse]);
+
   return (
     <View style={styles.exercise}>
       <View style={styles.exerciseLabelWrap}>
@@ -1907,22 +2023,24 @@ function ExerciseRow({
         <Text style={styles.exerciseLabel}>{label}</Text>
       </View>
       <View style={styles.exerciseControls}>
-        <Pressable style={styles.softButton} onPress={() => onChange(value - 1)}>
+        <Pressable style={({ pressed }) => [styles.softButton, pressed ? styles.pressedControl : null]} onPress={() => onChange(value - 1)}>
           <Text style={styles.softButtonText}>-1</Text>
         </Pressable>
-        <Pressable style={styles.softButton} onPress={() => onChange(value - 5)}>
+        <Pressable style={({ pressed }) => [styles.softButton, pressed ? styles.pressedControl : null]} onPress={() => onChange(value - 5)}>
           <Text style={styles.softButtonText}>-5</Text>
         </Pressable>
-        <TextInput
-          value={String(value)}
-          onChangeText={(text) => onChange(Number(text.replace(/[^0-9]/g, '')))}
-          keyboardType="number-pad"
-          style={styles.repInput}
-        />
-        <Pressable style={styles.softButton} onPress={() => onChange(value + 5)}>
+        <Animated.View style={{ flex: 1, transform: [{ scale: repPulse }] }}>
+          <TextInput
+            value={String(value)}
+            onChangeText={(text) => onChange(Number(text.replace(/[^0-9]/g, '')))}
+            keyboardType="number-pad"
+            style={styles.repInput}
+          />
+        </Animated.View>
+        <Pressable style={({ pressed }) => [styles.softButton, pressed ? styles.pressedControl : null]} onPress={() => onChange(value + 5)}>
           <Text style={styles.softButtonText}>+5</Text>
         </Pressable>
-        <Pressable style={styles.softButton} onPress={() => onChange(value + 1)}>
+        <Pressable style={({ pressed }) => [styles.softButton, pressed ? styles.pressedControl : null]} onPress={() => onChange(value + 1)}>
           <Text style={styles.softButtonText}>+1</Text>
         </Pressable>
       </View>
@@ -2060,27 +2178,36 @@ function BottomTabBar({
 }) {
   return (
     <View style={styles.tabBar}>
-      <TabItem
-        label="Home"
-        active={activeTab === 'home'}
-        onPress={() => onChange('home')}
-      />
-      <TabItem
-        label="Highlights"
-        active={activeTab === 'highlights'}
-        onPress={() => onChange('highlights')}
-      />
-      <Animated.View style={{ transform: [{ scale: logFabScale }] }}>
+      <View style={styles.tabSide}>
+        <TabItem
+          label="Home"
+          active={activeTab === 'home'}
+          onPress={() => onChange('home')}
+        />
+        <TabItem
+          label="Stats"
+          active={activeTab === 'stats'}
+          onPress={() => onChange('stats')}
+        />
+      </View>
+      <View style={styles.tabSide}>
+        <TabItem
+          label="History"
+          active={activeTab === 'history'}
+          onPress={() => onChange('history')}
+        />
+        <TabItem
+          label="Settings"
+          active={activeTab === 'settings'}
+          onPress={() => onChange('settings')}
+        />
+      </View>
+      <Animated.View style={[styles.logFabWrap, { transform: [{ scale: logFabScale }] }]}>
         <Pressable style={({ pressed }) => [styles.logFab, pressed ? styles.logFabPressed : null]} onPress={onLogPress}>
           <Text style={styles.logFabPlus}>+</Text>
           <Text style={styles.logFabLabel}>Log</Text>
         </Pressable>
       </Animated.View>
-      <TabItem
-        label="Settings"
-        active={activeTab === 'settings'}
-        onPress={() => onChange('settings')}
-      />
     </View>
   );
 }
@@ -2366,6 +2493,10 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#e4d0b6',
   },
+  pressedControl: {
+    opacity: 0.66,
+    transform: [{ scale: 0.98 }],
+  },
   softButtonText: {
     color: COLORS.ink,
     fontFamily: 'Avenir Next',
@@ -2563,6 +2694,22 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 12,
   },
+  logSuccessChip: {
+    marginTop: 14,
+    alignSelf: 'center',
+    backgroundColor: '#e7f6ed',
+    borderWidth: 1,
+    borderColor: '#b9e1c9',
+    borderRadius: 999,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+  },
+  logSuccessText: {
+    color: '#2f7d5a',
+    fontFamily: 'Avenir Next',
+    fontWeight: '800',
+    fontSize: 13,
+  },
   summaryValue: {
     color: COLORS.ink,
     fontFamily: 'Avenir Next',
@@ -2682,13 +2829,21 @@ const styles = StyleSheet.create({
   tabBar: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    alignItems: 'flex-end',
+    alignItems: 'center',
     backgroundColor: '#fff7ec',
     borderTopWidth: 1,
     borderTopColor: COLORS.border,
-    paddingTop: 6,
+    paddingTop: 8,
     paddingBottom: 10,
-    paddingHorizontal: 12,
+    paddingHorizontal: 10,
+    position: 'relative',
+  },
+  tabSide: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-around',
+    gap: 4,
   },
   tabItem: {
     flex: 1,
@@ -2717,8 +2872,14 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     backgroundColor: COLORS.coral,
   },
+  logFabWrap: {
+    position: 'absolute',
+    left: '50%',
+    marginLeft: -36,
+    bottom: 8,
+    zIndex: 9,
+  },
   logFab: {
-    marginTop: -22,
     width: 72,
     height: 72,
     borderRadius: 999,
