@@ -8,7 +8,9 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Session as SupabaseSession, User } from '@supabase/supabase-js';
 import {
   Alert,
+  Animated,
   AppState,
+  Easing,
   KeyboardAvoidingView,
   Linking as RNLinking,
   Modal,
@@ -221,6 +223,9 @@ export default function App() {
   const [isSavingUsername, setIsSavingUsername] = useState(false);
   const [isSigningOut, setIsSigningOut] = useState(false);
   const [isAuthBooting, setIsAuthBooting] = useState(true);
+  const contentOpacity = useState(() => new Animated.Value(1))[0];
+  const contentTranslateY = useState(() => new Animated.Value(0))[0];
+  const logFabScale = useState(() => new Animated.Value(1))[0];
 
   const profile = appData.profile;
   const latestWeight = currentWeightKg(profile, appData.weights);
@@ -236,6 +241,48 @@ export default function App() {
   const trackedWorkouts = ALL_WORKOUTS_TABLE.filter((workout) =>
     trackedKeys.includes(workout.key)
   );
+
+  useEffect(() => {
+    contentOpacity.setValue(0);
+    contentTranslateY.setValue(14);
+
+    Animated.parallel([
+      Animated.timing(contentOpacity, {
+        toValue: 1,
+        duration: 280,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+      Animated.timing(contentTranslateY, {
+        toValue: 0,
+        duration: 280,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+    ]).start();
+  }, [activeTab, contentOpacity, contentTranslateY]);
+
+  useEffect(() => {
+    const pulse = Animated.loop(
+      Animated.sequence([
+        Animated.timing(logFabScale, {
+          toValue: 1.06,
+          duration: 1200,
+          easing: Easing.inOut(Easing.quad),
+          useNativeDriver: true,
+        }),
+        Animated.timing(logFabScale, {
+          toValue: 1,
+          duration: 1200,
+          easing: Easing.inOut(Easing.quad),
+          useNativeDriver: true,
+        }),
+      ])
+    );
+
+    pulse.start();
+    return () => pulse.stop();
+  }, [logFabScale]);
 
   function isReminderNotification(
     notification:
@@ -980,6 +1027,13 @@ export default function App() {
       <StatusBar style="dark" />
       <BackgroundDecor />
       {activeTab === 'home' ? (
+        <Animated.View
+          style={{
+            flex: 1,
+            opacity: contentOpacity,
+            transform: [{ translateY: contentTranslateY }],
+          }}
+        >
         <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
           {notificationsOff ? (
             <View style={styles.warningCard}>
@@ -996,6 +1050,7 @@ export default function App() {
               </Pressable>
             </View>
           ) : null}
+          <AnimatedReveal delay={20}>
           <View style={[styles.hero, styles.heroPremium]}>
             <View style={styles.heroRibbon} />
             <View style={styles.heroRow}>
@@ -1021,13 +1076,17 @@ export default function App() {
               </Pressable>
             </View>
           </View>
+          </AnimatedReveal>
 
           {statusMessage ? (
+            <AnimatedReveal delay={90}>
             <View style={styles.statusCard}>
               <Text style={styles.statusText}>{statusMessage}</Text>
             </View>
+            </AnimatedReveal>
           ) : null}
 
+          <AnimatedReveal delay={130}>
           <SectionTitle
             title="Highlights"
             subtitle="Keep this simple: total output, consistency, and momentum."
@@ -1038,7 +1097,9 @@ export default function App() {
             <SmallStat label="Current streak" value={`${stats.currentStreak}d`} />
             <SmallStat label="Best streak" value={`${stats.longestStreak}d`} />
           </View>
+          </AnimatedReveal>
 
+          <AnimatedReveal delay={180}>
           <SectionTitle
             title="By workout"
             subtitle="Per-exercise totals now, with room to add future workouts."
@@ -1059,7 +1120,9 @@ export default function App() {
               </View>
             ))}
           </View>
+          </AnimatedReveal>
 
+          <AnimatedReveal delay={220}>
           <SectionTitle
             title="Momentum"
             subtitle="Totals compared against your own averages."
@@ -1095,9 +1158,18 @@ export default function App() {
               accentColor={COLORS.olive}
             />
           </View>
+          </AnimatedReveal>
         </ScrollView>
+        </Animated.View>
       ) : null}
       {activeTab === 'highlights' ? (
+        <Animated.View
+          style={{
+            flex: 1,
+            opacity: contentOpacity,
+            transform: [{ translateY: contentTranslateY }],
+          }}
+        >
         <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
           <SectionTitle
             title="All metrics"
@@ -1183,8 +1255,16 @@ export default function App() {
             )}
           </View>
         </ScrollView>
+        </Animated.View>
       ) : null}
       {activeTab === 'settings' ? (
+        <Animated.View
+          style={{
+            flex: 1,
+            opacity: contentOpacity,
+            transform: [{ translateY: contentTranslateY }],
+          }}
+        >
         <SetupSheet
           draft={profileDraft}
           isSaving={isSavingProfile}
@@ -1197,6 +1277,7 @@ export default function App() {
           notificationStatus={notificationsLabel}
           onEnableNotifications={handleEnableNotifications}
         />
+        </Animated.View>
       ) : null}
       <Modal visible={isLogSheetOpen} animationType="slide">
         <SafeAreaView style={styles.screen}>
@@ -1216,6 +1297,7 @@ export default function App() {
         activeTab={activeTab}
         onChange={setActiveTab}
         onLogPress={() => setIsLogSheetOpen(true)}
+        logFabScale={logFabScale}
       />
       <Modal visible={selectedSession !== null} transparent animationType="fade">
         <View style={styles.overlay}>
@@ -1645,6 +1727,42 @@ function LogSessionSheet({
   );
 }
 
+function AnimatedReveal({
+  children,
+  delay = 0,
+}: {
+  children: any;
+  delay?: number;
+}) {
+  const opacity = useState(() => new Animated.Value(0))[0];
+  const translateY = useState(() => new Animated.Value(10))[0];
+
+  useEffect(() => {
+    Animated.parallel([
+      Animated.timing(opacity, {
+        toValue: 1,
+        duration: 320,
+        delay,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+      Animated.timing(translateY, {
+        toValue: 0,
+        duration: 320,
+        delay,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+    ]).start();
+  }, [delay, opacity, translateY]);
+
+  return (
+    <Animated.View style={{ opacity, transform: [{ translateY }] }}>
+      {children}
+    </Animated.View>
+  );
+}
+
 function SectionTitle({ title, subtitle }: { title: string; subtitle: string }) {
   return (
     <View style={styles.sectionHeader}>
@@ -1887,10 +2005,43 @@ function ProgressCard({
 }
 
 function BackgroundDecor() {
+  const drift = useState(() => new Animated.Value(0))[0];
+
+  useEffect(() => {
+    const animation = Animated.loop(
+      Animated.sequence([
+        Animated.timing(drift, {
+          toValue: 1,
+          duration: 6000,
+          easing: Easing.inOut(Easing.quad),
+          useNativeDriver: true,
+        }),
+        Animated.timing(drift, {
+          toValue: 0,
+          duration: 6000,
+          easing: Easing.inOut(Easing.quad),
+          useNativeDriver: true,
+        }),
+      ])
+    );
+
+    animation.start();
+    return () => animation.stop();
+  }, [drift]);
+
+  const topShift = drift.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0, -10],
+  });
+  const bottomShift = drift.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0, 10],
+  });
+
   return (
     <>
-      <View style={styles.blobTop} />
-      <View style={styles.blobBottom} />
+      <Animated.View style={[styles.blobTop, { transform: [{ translateY: topShift }] }]} />
+      <Animated.View style={[styles.blobBottom, { transform: [{ translateY: bottomShift }] }]} />
       <View style={styles.blobStripe} />
     </>
   );
@@ -1900,10 +2051,12 @@ function BottomTabBar({
   activeTab,
   onChange,
   onLogPress,
+  logFabScale,
 }: {
   activeTab: AppTab;
   onChange: (tab: AppTab) => void;
   onLogPress: () => void;
+  logFabScale: Animated.Value;
 }) {
   return (
     <View style={styles.tabBar}>
@@ -1917,10 +2070,12 @@ function BottomTabBar({
         active={activeTab === 'highlights'}
         onPress={() => onChange('highlights')}
       />
-      <Pressable style={styles.logFab} onPress={onLogPress}>
-        <Text style={styles.logFabPlus}>+</Text>
-        <Text style={styles.logFabLabel}>Log</Text>
-      </Pressable>
+      <Animated.View style={{ transform: [{ scale: logFabScale }] }}>
+        <Pressable style={({ pressed }) => [styles.logFab, pressed ? styles.logFabPressed : null]} onPress={onLogPress}>
+          <Text style={styles.logFabPlus}>+</Text>
+          <Text style={styles.logFabLabel}>Log</Text>
+        </Pressable>
+      </Animated.View>
       <TabItem
         label="Settings"
         active={activeTab === 'settings'}
@@ -1940,7 +2095,7 @@ function TabItem({
   onPress: () => void;
 }) {
   return (
-    <Pressable style={styles.tabItem} onPress={onPress}>
+    <Pressable style={({ pressed }) => [styles.tabItem, pressed ? styles.tabItemPressed : null]} onPress={onPress}>
       <Text style={[styles.tabText, active ? styles.tabTextActive : null]}>{label}</Text>
       {active ? <View style={styles.tabUnderline} /> : null}
     </Pressable>
@@ -2139,6 +2294,14 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: COLORS.border,
     gap: 16,
+    shadowColor: '#3b2918',
+    shadowOpacity: 0.08,
+    shadowRadius: 10,
+    shadowOffset: {
+      width: 0,
+      height: 5,
+    },
+    elevation: 2,
   },
   tintedCard: {
     backgroundColor: '#fce2c4',
@@ -2200,6 +2363,8 @@ const styles = StyleSheet.create({
     borderRadius: 16,
     paddingHorizontal: 14,
     paddingVertical: 12,
+    borderWidth: 1,
+    borderColor: '#e4d0b6',
   },
   softButtonText: {
     color: COLORS.ink,
@@ -2212,6 +2377,16 @@ const styles = StyleSheet.create({
     borderRadius: 16,
     paddingHorizontal: 16,
     paddingVertical: 14,
+    borderWidth: 1,
+    borderColor: '#ce5c3b',
+    shadowColor: '#bc4c2e',
+    shadowOpacity: 0.24,
+    shadowRadius: 10,
+    shadowOffset: {
+      width: 0,
+      height: 6,
+    },
+    elevation: 4,
   },
   primaryButtonWide: {
     backgroundColor: COLORS.coral,
@@ -2220,6 +2395,16 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     marginTop: 18,
+    borderWidth: 1,
+    borderColor: '#ce5c3b',
+    shadowColor: '#bc4c2e',
+    shadowOpacity: 0.24,
+    shadowRadius: 10,
+    shadowOffset: {
+      width: 0,
+      height: 6,
+    },
+    elevation: 4,
   },
   disabledButton: {
     opacity: 0.45,
@@ -2397,6 +2582,14 @@ const styles = StyleSheet.create({
     padding: 16,
     borderWidth: 1,
     borderColor: COLORS.border,
+    shadowColor: '#3b2918',
+    shadowOpacity: 0.06,
+    shadowRadius: 8,
+    shadowOffset: {
+      width: 0,
+      height: 4,
+    },
+    elevation: 1,
   },
   statAccent: {
     backgroundColor: '#ffe4d4',
@@ -2504,6 +2697,10 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     gap: 6,
   },
+  tabItemPressed: {
+    opacity: 0.64,
+    transform: [{ translateY: 1 }],
+  },
   tabText: {
     color: COLORS.muted,
     fontFamily: 'Avenir Next',
@@ -2539,6 +2736,9 @@ const styles = StyleSheet.create({
       height: 8,
     },
     elevation: 6,
+  },
+  logFabPressed: {
+    opacity: 0.88,
   },
   logFabPlus: {
     color: '#fffaf4',
