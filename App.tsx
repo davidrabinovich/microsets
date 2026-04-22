@@ -15,7 +15,6 @@ import {
   Platform,
   Pressable,
   SafeAreaView,
-  Share,
   ScrollView,
   StyleSheet,
   Text,
@@ -36,12 +35,11 @@ import {
 import {
   getNotificationPermission,
   requestNotificationPermission,
-  scheduleTestNotification,
   syncReminderSchedule,
 } from './src/lib/notifications';
 import { loadAppData, saveAppData } from './src/lib/storage';
-import { buildExportText } from './src/lib/export';
 import { supabase, supabaseConfigError } from './src/lib/supabase';
+import { ALL_WORKOUTS_TABLE, DEFAULT_USER_WORKOUT_KEYS, workoutLabelFor } from './src/lib/workouts';
 import {
   AppData,
   ExerciseCounts,
@@ -85,6 +83,9 @@ const DEFAULT_PROFILE: Profile = {
   startingWeightKg: 82,
   tone: 'savage',
   reminderCount: 3,
+  reminderStartHour: 9,
+  reminderEndHour: 21,
+  trackedExerciseKeys: DEFAULT_USER_WORKOUT_KEYS,
   permissionStatus: 'undetermined',
   updatedAt: new Date().toISOString(),
 };
@@ -94,7 +95,7 @@ const KG_PER_LB = 0.45359237;
 const CM_PER_IN = 2.54;
 const REMINDER_PROMPT_KEY = 'move-your-ass/last-prompted-reminder-id/v1';
 
-type AppTab = 'home' | 'log' | 'history' | 'settings';
+type AppTab = 'home' | 'highlights' | 'settings';
 type AuthMode = 'login' | 'signup';
 
 type AuthDraft = {
@@ -157,6 +158,8 @@ type ProfileDraft = {
   heightInches: string;
   weightLbs: string;
   reminderCount: ReminderCount;
+  reminderStartHour: number;
+  reminderEndHour: number;
 };
 
 function createDraft(profile: Profile | null): ProfileDraft {
@@ -170,15 +173,24 @@ function createDraft(profile: Profile | null): ProfileDraft {
     heightInches: String(heightInches),
     weightLbs: (source.startingWeightKg * LB_PER_KG).toFixed(1),
     reminderCount: source.reminderCount,
+    reminderStartHour: source.reminderStartHour,
+    reminderEndHour: source.reminderEndHour,
   };
 }
 
+function hourLabel(hour: number) {
+  const clamped = Math.max(0, Math.min(23, Math.round(hour)));
+  const suffix = clamped >= 12 ? 'PM' : 'AM';
+  const normalized = clamped % 12 || 12;
+  return `${normalized}:00 ${suffix}`;
+}
+
 function zeroCounts(): ExerciseCounts {
-  return {
-    pushUps: 0,
-    pullUps: 0,
-    squats: 0,
-  };
+  const counts: ExerciseCounts = {};
+  for (const workout of ALL_WORKOUTS_TABLE) {
+    counts[workout.key] = 0;
+  }
+  return counts;
 }
 
 export default function App() {
@@ -191,14 +203,12 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<AppTab>('home');
   const [profileDraft, setProfileDraft] = useState<ProfileDraft>(createDraft(null));
   const [draftCounts, setDraftCounts] = useState<ExerciseCounts>(zeroCounts());
-  const [weightInput, setWeightInput] = useState('');
   const [statusMessage, setStatusMessage] = useState('');
   const [pendingReminderId, setPendingReminderId] = useState<string | null>(null);
   const [lastPromptedReminderId, setLastPromptedReminderId] = useState('');
   const [isSavingProfile, setIsSavingProfile] = useState(false);
   const [isLoggingSession, setIsLoggingSession] = useState(false);
-  const [isLoggingWeight, setIsLoggingWeight] = useState(false);
-  const [isSharing, setIsSharing] = useState(false);
+  const [isLogSheetOpen, setIsLogSheetOpen] = useState(false);
   const [selectedSession, setSelectedSession] = useState<Session | null>(null);
   const [authMode, setAuthMode] = useState<AuthMode>('login');
   const [authDraft, setAuthDraft] = useState<AuthDraft>(createAuthDraft());
@@ -219,6 +229,13 @@ export default function App() {
   const isAuthed = session !== null;
   const needsUsername = isAuthed && !hasRequiredUsername(authUser);
   const greetingName = userDisplayName(authUser);
+  const trackedKeys =
+    profile?.trackedExerciseKeys && profile.trackedExerciseKeys.length > 0
+      ? profile.trackedExerciseKeys
+      : DEFAULT_USER_WORKOUT_KEYS;
+  const trackedWorkouts = ALL_WORKOUTS_TABLE.filter((workout) =>
+    trackedKeys.includes(workout.key)
+  );
 
   function isReminderNotification(
     notification:
@@ -308,7 +325,7 @@ export default function App() {
         { text: 'Not now', style: 'cancel' },
         {
           text: 'Log session',
-          onPress: () => setActiveTab('log'),
+          onPress: () => setIsLogSheetOpen(true),
         },
       ]
     );
@@ -624,9 +641,6 @@ export default function App() {
       setLastPromptedReminderId(storedPromptId ?? '');
       setAppData(stored);
       setProfileDraft(createDraft(stored.profile));
-      setWeightInput(
-        stored.weights[0] ? (stored.weights[0].weightKg * LB_PER_KG).toFixed(1) : ''
-      );
 
       if (stored.profile) {
         let permissionStatus = await getNotificationPermission();
@@ -715,7 +729,7 @@ export default function App() {
     }));
   }
 
-  function updateExercise(key: keyof ExerciseCounts, nextValue: number) {
+  function updateExercise(key: string, nextValue: number) {
     setDraftCounts((current) => ({
       ...current,
       [key]: Math.max(0, Math.floor(nextValue) || 0),
@@ -729,6 +743,8 @@ export default function App() {
     const totalInches = feet * 12 + inches;
     const heightCm = totalInches * CM_PER_IN;
     const startingWeightKg = startingWeightLbs * KG_PER_LB;
+    const reminderStartHour = Math.round(profileDraft.reminderStartHour);
+    const reminderEndHour = Math.round(profileDraft.reminderEndHour);
 
     if (!Number.isFinite(feet) || feet < 3 || feet > 8 || !Number.isFinite(inches) || inches < 0 || inches > 11) {
       Alert.alert('Height needs a real number', 'Use feet and inches, with inches between 0 and 11.');
@@ -749,11 +765,27 @@ export default function App() {
       return null;
     }
 
+    if (reminderStartHour < 5 || reminderStartHour > 22 || reminderEndHour < 6 || reminderEndHour > 23) {
+      Alert.alert('Reminder window is out of range', 'Choose a wake/sleep window between 5 AM and 11 PM.');
+      return null;
+    }
+
+    if (reminderEndHour <= reminderStartHour) {
+      Alert.alert('Reminder window is invalid', 'Sleep time must be later than wake time.');
+      return null;
+    }
+
     return {
       heightCm,
       startingWeightKg,
       tone: profile?.tone ?? DEFAULT_PROFILE.tone,
       reminderCount: profileDraft.reminderCount,
+      reminderStartHour,
+      reminderEndHour,
+      trackedExerciseKeys:
+        profile?.trackedExerciseKeys && profile.trackedExerciseKeys.length > 0
+          ? profile.trackedExerciseKeys
+          : DEFAULT_USER_WORKOUT_KEYS,
       permissionStatus: profile?.permissionStatus ?? 'undetermined',
       updatedAt: new Date().toISOString(),
     };
@@ -793,9 +825,6 @@ export default function App() {
 
       setAppData(nextData);
       setProfileDraft(createDraft(nextProfile));
-      if (!weightInput) {
-        setWeightInput((nextProfile.startingWeightKg * LB_PER_KG).toFixed(1));
-      }
       await saveAppData(nextData);
 
       if (permissionStatus === 'granted') {
@@ -852,6 +881,7 @@ export default function App() {
       setAppData(nextData);
       setDraftCounts(zeroCounts());
       setActiveTab('home');
+      setIsLogSheetOpen(false);
       await saveAppData(nextData);
 
       const nextStats = buildDashboardStats(nextData.sessions);
@@ -865,86 +895,6 @@ export default function App() {
       Alert.alert('Could not log the session', 'Try again in a moment.');
     } finally {
       setIsLoggingSession(false);
-    }
-  }
-
-  async function handleLogWeight() {
-    const weightLbs = Number(weightInput);
-    const weightKg = weightLbs * KG_PER_LB;
-
-    if (!Number.isFinite(weightLbs) || weightLbs < 75 || weightLbs > 550) {
-      Alert.alert('Weight needs a real number', 'Use pounds between 75 and 550.');
-      return;
-    }
-
-    setIsLoggingWeight(true);
-
-    try {
-      const entry = {
-        id: `weight-${Date.now()}`,
-        date: todayKey(new Date()),
-        weightKg,
-      };
-      const nextData: AppData = {
-        ...appData,
-        weights: [entry, ...appData.weights.filter((item) => item.date !== entry.date)],
-      };
-
-      setAppData(nextData);
-      await saveAppData(nextData);
-      setStatusMessage('Weight updated. Future calorie estimates will use the new number.');
-      await Haptics.selectionAsync();
-    } catch (error) {
-      console.error(error);
-      Alert.alert('Could not update your weight', 'Try again in a moment.');
-    } finally {
-      setIsLoggingWeight(false);
-    }
-  }
-
-  async function handleTestReminder() {
-    if (!profile) {
-      return;
-    }
-
-    const permissionStatus = await requestNotificationPermission();
-    if (permissionStatus !== profile.permissionStatus) {
-      const nextData: AppData = {
-        ...appData,
-        profile: {
-          ...profile,
-          permissionStatus,
-        },
-      };
-      setAppData(nextData);
-      await saveAppData(nextData);
-    }
-
-    if (permissionStatus !== 'granted') {
-      setStatusMessage('Notifications are off right now. Enable them in iPhone Settings.');
-      return;
-    }
-
-    await scheduleTestNotification(profile.tone);
-    setStatusMessage('Test reminder queued for 3 seconds from now.');
-    await Haptics.selectionAsync();
-  }
-
-  async function handleShareExport() {
-    setIsSharing(true);
-
-    try {
-      const exportText = buildExportText(appData);
-      await Share.share({
-        title: 'Move Your Ass export',
-        message: exportText,
-      });
-      setStatusMessage('Export sheet opened. Send it anywhere you want.');
-    } catch (error) {
-      console.error(error);
-      Alert.alert('Could not share your export', 'Try again in a moment.');
-    } finally {
-      setIsSharing(false);
     }
   }
 
@@ -1017,12 +967,13 @@ export default function App() {
     weightKg: latestWeight,
   });
 
-  const permissionLabel =
+  const notificationsLabel =
     profile.permissionStatus === 'granted'
-      ? 'Notifications armed'
+      ? 'On'
       : profile.permissionStatus === 'denied'
-        ? 'Notifications off'
-        : 'Notifications waiting';
+        ? 'Off'
+        : 'Not set';
+  const reminderWindowLabel = `${hourLabel(profile.reminderStartHour)} - ${hourLabel(profile.reminderEndHour)}`;
 
   return (
     <SafeAreaView style={styles.screen}>
@@ -1034,7 +985,7 @@ export default function App() {
             <View style={styles.warningCard}>
               <Text style={styles.warningTitle}>Notifications are off</Text>
               <Text style={styles.warningCopy}>
-                Reminder notifications are currently not working for this app until permissions are enabled.
+                Turn notifications on to keep reminder timing in your wake/sleep window.
               </Text>
               <Pressable style={styles.warningButton} onPress={handleEnableNotifications}>
                 <Text style={styles.warningButtonText}>
@@ -1045,31 +996,28 @@ export default function App() {
               </Pressable>
             </View>
           ) : null}
-          <View style={styles.hero}>
+          <View style={[styles.hero, styles.heroPremium]}>
+            <View style={styles.heroRibbon} />
             <View style={styles.heroRow}>
-              <Text style={styles.eyebrow}>Today</Text>
+              <Text style={styles.eyebrow}>Welcome back</Text>
               <Pressable style={styles.softButton} onPress={() => setActiveTab('settings')}>
                 <Text style={styles.softButtonText}>Settings</Text>
               </Pressable>
             </View>
             <Text style={styles.brand}>Move Your Ass</Text>
             <Text style={styles.heroCopy}>
-              Welcome back, {greetingName}. Fast reps, sharp reminders, clean tracking.
+              {greetingName}, keep the streak moving. Short sets, fast logging, zero friction.
             </Text>
             <View style={styles.pills}>
-              <Pill label={`${profile.reminderCount} nudges / day`} accent />
-              <Pill label={permissionLabel} />
-              <Pill label="Random 9 AM - 9 PM" />
+              <Pill label={`${profile.reminderCount} reminders/day`} accent />
+              <Pill label={`Window ${reminderWindowLabel}`} />
             </View>
             <View style={styles.row}>
-              <Pressable style={styles.primaryButton} onPress={() => setActiveTab('log')}>
-                <Text style={styles.primaryButtonText}>Log now</Text>
+              <Pressable style={styles.primaryButton} onPress={() => setIsLogSheetOpen(true)}>
+                <Text style={styles.primaryButtonText}>Log workout</Text>
               </Pressable>
-              <Pressable style={styles.softButton} onPress={handleTestReminder}>
-                <Text style={styles.softButtonText}>Test reminder</Text>
-              </Pressable>
-              <Pressable style={styles.softButton} onPress={handleShareExport} disabled={isSharing}>
-                <Text style={styles.softButtonText}>{isSharing ? 'Sharing...' : 'Share export'}</Text>
+              <Pressable style={styles.softButton} onPress={() => setActiveTab('highlights')}>
+                <Text style={styles.softButtonText}>Open Highlights</Text>
               </Pressable>
             </View>
           </View>
@@ -1081,8 +1029,8 @@ export default function App() {
           ) : null}
 
           <SectionTitle
-            title="Scoreboard"
-            subtitle="Local-first stats for habit building, not gym-bro chaos."
+            title="Highlights"
+            subtitle="Keep this simple: total output, consistency, and momentum."
           />
           <View style={styles.grid}>
             <SmallStat label="Total reps" value={String(stats.totalReps)} accent />
@@ -1092,8 +1040,29 @@ export default function App() {
           </View>
 
           <SectionTitle
+            title="By workout"
+            subtitle="Per-exercise totals now, with room to add future workouts."
+          />
+          <View style={styles.stack}>
+            {trackedWorkouts.map((workout) => (
+              <View key={workout.key} style={styles.card}>
+                <View style={styles.compareHeader}>
+                  <Text style={styles.compareTitle}>{workout.label}</Text>
+                  <Text style={styles.calories}>
+                    {stats.totalByExercise[workout.key] ?? 0} total
+                  </Text>
+                </View>
+                <Text style={styles.compareCopy}>
+                  Today {stats.todayByExercise[workout.key] ?? 0} reps. This week{' '}
+                  {stats.weekByExercise[workout.key] ?? 0} reps.
+                </Text>
+              </View>
+            ))}
+          </View>
+
+          <SectionTitle
             title="Momentum"
-            subtitle="Today and this week compared to your own running averages."
+            subtitle="Totals compared against your own averages."
           />
           <View style={styles.stack}>
             <ProgressCard
@@ -1126,11 +1095,35 @@ export default function App() {
               accentColor={COLORS.olive}
             />
           </View>
-
+        </ScrollView>
+      ) : null}
+      {activeTab === 'highlights' ? (
+        <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
           <SectionTitle
-            title="Comparisons"
-            subtitle="Your current pace versus your running averages."
+            title="All metrics"
+            subtitle="A full table view of all workouts and your tracked set."
           />
+          <View style={styles.card}>
+            <Text style={styles.compareTitle}>All workouts (catalog)</Text>
+            {ALL_WORKOUTS_TABLE.map((workout) => (
+              <View key={workout.key} style={styles.detailRow}>
+                <Text style={styles.mutedLabel}>{workout.label}</Text>
+                <Text style={styles.detailValue}>{stats.totalByExercise[workout.key] ?? 0}</Text>
+              </View>
+            ))}
+          </View>
+          <View style={styles.card}>
+            <Text style={styles.compareTitle}>Your tracked workouts</Text>
+            {trackedWorkouts.map((workout) => (
+              <View key={workout.key} style={styles.detailRow}>
+                <Text style={styles.mutedLabel}>{workout.label}</Text>
+                <Text style={styles.detailValue}>
+                  Today {stats.todayByExercise[workout.key] ?? 0} | Week {stats.weekByExercise[workout.key] ?? 0}
+                </Text>
+              </View>
+            ))}
+          </View>
+          <SectionTitle title="Comparisons" subtitle="Trend checkpoints for total reps." />
           <View style={styles.stack}>
             {stats.comparisons.map((comparison) => (
               <View key={comparison.label} style={styles.card}>
@@ -1147,7 +1140,7 @@ export default function App() {
                   </Text>
                 </View>
                 <Text style={styles.compareCopy}>
-                  {comparison.current} reps now vs {comparison.average.toFixed(1)} average
+                  {comparison.current} reps vs {comparison.average.toFixed(1)} average
                   {comparison.previous !== null ? ` and ${comparison.previous} last period.` : '.'}
                 </Text>
               </View>
@@ -1155,64 +1148,11 @@ export default function App() {
             <View style={[styles.card, styles.greenCard]}>
               <Text style={styles.compareTitle}>Rolling 6-month check</Text>
               <Text style={styles.compareCopy}>
-                This week is at {stats.currentWeekTotal} reps against a 6-month weekly average
-                of {stats.rollingWeeklyAverage.toFixed(1)}.
+                This week is at {stats.currentWeekTotal} reps against a 6-month weekly average of{' '}
+                {stats.rollingWeeklyAverage.toFixed(1)}.
               </Text>
             </View>
           </View>
-
-          <SectionTitle
-            title="Weight & cadence"
-            subtitle="Keep calorie estimates honest and reminders randomized."
-          />
-          <View style={styles.card}>
-            <Text style={styles.fieldLabel}>Current weight (lb)</Text>
-            <View style={styles.inline}>
-              <TextInput
-                value={weightInput}
-                onChangeText={setWeightInput}
-                keyboardType="decimal-pad"
-                placeholder="180"
-                placeholderTextColor="#9d8f83"
-                style={[styles.input, styles.inlineInput]}
-              />
-              <Pressable
-                style={styles.softButton}
-                onPress={handleLogWeight}
-                disabled={isLoggingWeight}
-              >
-                <Text style={styles.softButtonText}>
-                  {isLoggingWeight ? 'Saving...' : 'Update'}
-                </Text>
-              </Pressable>
-            </View>
-            <View style={styles.pills}>
-              <Pill label={`${profile.reminderCount} reminders/day`} />
-              <Pill label="Randomized 9 AM - 9 PM" />
-            </View>
-            <Text style={styles.compareCopy}>
-              Calories use a MET-based estimate from reps + body weight: push-ups (8 MET, ~2s),
-              pull-ups (8.5 MET, ~3s), squats (5.5 MET, ~2s).
-            </Text>
-            {profile.permissionStatus === 'denied' ? (
-              <Pressable onPress={() => void RNLinking.openSettings()}>
-                <Text style={styles.link}>Open iPhone notification settings</Text>
-              </Pressable>
-            ) : null}
-          </View>
-        </ScrollView>
-      ) : null}
-      {activeTab === 'log' ? (
-        <LogSessionSheet
-          counts={draftCounts}
-          calories={previewCalories}
-          isSaving={isLoggingSession}
-          onCountChange={updateExercise}
-          onSave={handleLogSession}
-        />
-      ) : null}
-      {activeTab === 'history' ? (
-        <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
           <SectionTitle title="Recent history" subtitle="Newest sessions first." />
           <View style={styles.stack}>
             {appData.sessions.length === 0 ? (
@@ -1233,8 +1173,9 @@ export default function App() {
                     <Text style={styles.calories}>{session.calories.toFixed(1)} cal</Text>
                   </View>
                   <Text style={styles.compareCopy}>
-                    {session.counts.pushUps} push-ups - {session.counts.pullUps} pull-ups -{' '}
-                    {session.counts.squats} squats
+                    {Object.entries(session.counts)
+                      .map(([key, value]) => `${value} ${workoutLabelFor(key).toLowerCase()}`)
+                      .join(' - ')}
                   </Text>
                   <Text style={styles.tapHint}>Tap for details</Text>
                 </Pressable>
@@ -1253,9 +1194,29 @@ export default function App() {
           onLogout={handleSignOut}
           isSigningOut={isSigningOut}
           accountLabel={authUser?.email ?? null}
+          notificationStatus={notificationsLabel}
+          onEnableNotifications={handleEnableNotifications}
         />
       ) : null}
-      <BottomTabBar activeTab={activeTab} onChange={setActiveTab} />
+      <Modal visible={isLogSheetOpen} animationType="slide">
+        <SafeAreaView style={styles.screen}>
+          <BackgroundDecor />
+          <LogSessionSheet
+            counts={draftCounts}
+            calories={previewCalories}
+            isSaving={isLoggingSession}
+            onCountChange={updateExercise}
+            onSave={handleLogSession}
+            workouts={trackedWorkouts}
+            onClose={() => setIsLogSheetOpen(false)}
+          />
+        </SafeAreaView>
+      </Modal>
+      <BottomTabBar
+        activeTab={activeTab}
+        onChange={setActiveTab}
+        onLogPress={() => setIsLogSheetOpen(true)}
+      />
       <Modal visible={selectedSession !== null} transparent animationType="fade">
         <View style={styles.overlay}>
           <View style={styles.detailSheet}>
@@ -1263,18 +1224,12 @@ export default function App() {
             <Text style={styles.detailStamp}>
               {selectedSession ? formatSessionStamp(selectedSession.timestamp) : ''}
             </Text>
-            <View style={styles.detailRow}>
-              <Text style={styles.mutedLabel}>Push-ups</Text>
-              <Text style={styles.detailValue}>{selectedSession?.counts.pushUps ?? 0}</Text>
-            </View>
-            <View style={styles.detailRow}>
-              <Text style={styles.mutedLabel}>Pull-ups</Text>
-              <Text style={styles.detailValue}>{selectedSession?.counts.pullUps ?? 0}</Text>
-            </View>
-            <View style={styles.detailRow}>
-              <Text style={styles.mutedLabel}>Squats</Text>
-              <Text style={styles.detailValue}>{selectedSession?.counts.squats ?? 0}</Text>
-            </View>
+            {Object.entries(selectedSession?.counts ?? {}).map(([key, value]) => (
+              <View key={key} style={styles.detailRow}>
+                <Text style={styles.mutedLabel}>{workoutLabelFor(key)}</Text>
+                <Text style={styles.detailValue}>{value}</Text>
+              </View>
+            ))}
             <View style={styles.detailRow}>
               <Text style={styles.mutedLabel}>Total reps</Text>
               <Text style={styles.detailValue}>
@@ -1311,6 +1266,8 @@ type SetupSheetProps = {
   onLogout?: () => void;
   isSigningOut?: boolean;
   accountLabel?: string | null;
+  notificationStatus?: string;
+  onEnableNotifications?: () => void;
 };
 
 function SetupSheet({
@@ -1324,6 +1281,8 @@ function SetupSheet({
   onLogout,
   isSigningOut = false,
   accountLabel = null,
+  notificationStatus = 'Not set',
+  onEnableNotifications,
 }: SetupSheetProps) {
   return (
     <KeyboardAvoidingView
@@ -1382,10 +1341,42 @@ function SetupSheet({
 
           <Text style={styles.fieldLabel}>Daily reminders</Text>
           <ReminderCountDropdown value={draft.reminderCount} onChange={onReminderCountChange} />
+          <Text style={styles.fieldLabel}>Reminder window</Text>
+          <View style={styles.row}>
+            <View style={styles.timeSelect}>
+              <Text style={styles.mutedLabel}>Wake</Text>
+              <HourDropdown
+                value={draft.reminderStartHour}
+                min={5}
+                max={22}
+                onChange={(hour) => onDraftChange('reminderStartHour', hour)}
+              />
+            </View>
+            <View style={styles.timeSelect}>
+              <Text style={styles.mutedLabel}>Sleep</Text>
+              <HourDropdown
+                value={draft.reminderEndHour}
+                min={6}
+                max={23}
+                onChange={(hour) => onDraftChange('reminderEndHour', hour)}
+              />
+            </View>
+          </View>
           <Text style={styles.compareCopy}>
-            Reminders are auto-randomized between 9 AM and 9 PM and spread through the day.
+            Reminders randomize between your wake/sleep window and spread through the day.
           </Text>
         </View>
+        {!isOnboarding ? (
+          <View style={styles.card}>
+            <Text style={styles.compareTitle}>Notifications</Text>
+            <Text style={styles.compareCopy}>Status: {notificationStatus}</Text>
+            {onEnableNotifications ? (
+              <Pressable style={styles.softButton} onPress={onEnableNotifications}>
+                <Text style={styles.softButtonText}>Enable / refresh notifications</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        ) : null}
 
         <View style={[styles.card, styles.tintedCard]}>
           <Text style={styles.compareTitle}>Why this works</Text>
@@ -1592,13 +1583,15 @@ function LogSessionSheet({
   onCountChange,
   onSave,
   onClose,
+  workouts,
 }: {
   counts: ExerciseCounts;
   calories: number;
   isSaving: boolean;
-  onCountChange: (key: keyof ExerciseCounts, value: number) => void;
+  onCountChange: (key: string, value: number) => void;
   onSave: () => void;
   onClose?: () => void;
+  workouts: { key: string; label: string; color: string }[];
 }) {
   return (
     <KeyboardAvoidingView
@@ -1622,24 +1615,15 @@ function LogSessionSheet({
         </View>
 
         <View style={styles.card}>
-          <ExerciseRow
-            label="Push-ups"
-            color={COLORS.coral}
-            value={counts.pushUps}
-            onChange={(value) => onCountChange('pushUps', value)}
-          />
-          <ExerciseRow
-            label="Pull-ups"
-            color={COLORS.olive}
-            value={counts.pullUps}
-            onChange={(value) => onCountChange('pullUps', value)}
-          />
-          <ExerciseRow
-            label="Squats"
-            color={COLORS.gold}
-            value={counts.squats}
-            onChange={(value) => onCountChange('squats', value)}
-          />
+          {workouts.map((workout) => (
+            <ExerciseRow
+              key={workout.key}
+              label={workout.label}
+              color={workout.color}
+              value={counts[workout.key] ?? 0}
+              onChange={(value) => onCountChange(workout.key, value)}
+            />
+          ))}
           <View style={styles.logSummary}>
             <View>
               <Text style={styles.mutedLabel}>This session</Text>
@@ -1731,6 +1715,53 @@ function ReminderCountDropdown({
                 ]}
               >
                 {option} reminders/day
+              </Text>
+            </Pressable>
+          ))}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+function HourDropdown({
+  value,
+  min,
+  max,
+  onChange,
+}: {
+  value: number;
+  min: number;
+  max: number;
+  onChange: (hour: number) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const options = Array.from({ length: max - min + 1 }, (_, index) => min + index);
+
+  return (
+    <View>
+      <Pressable style={styles.dropdownButton} onPress={() => setOpen((current) => !current)}>
+        <Text style={styles.dropdownValue}>{hourLabel(value)}</Text>
+        <Text style={styles.dropdownCaret}>{open ? '^' : 'v'}</Text>
+      </Pressable>
+      {open ? (
+        <View style={styles.dropdownMenu}>
+          {options.map((option) => (
+            <Pressable
+              key={option}
+              style={[styles.dropdownItem, option === value ? styles.dropdownItemSelected : null]}
+              onPress={() => {
+                onChange(option);
+                setOpen(false);
+              }}
+            >
+              <Text
+                style={[
+                  styles.dropdownItemText,
+                  option === value ? styles.dropdownItemTextSelected : null,
+                ]}
+              >
+                {hourLabel(option)}
               </Text>
             </Pressable>
           ))}
@@ -1868,9 +1899,11 @@ function BackgroundDecor() {
 function BottomTabBar({
   activeTab,
   onChange,
+  onLogPress,
 }: {
   activeTab: AppTab;
   onChange: (tab: AppTab) => void;
+  onLogPress: () => void;
 }) {
   return (
     <View style={styles.tabBar}>
@@ -1880,15 +1913,14 @@ function BottomTabBar({
         onPress={() => onChange('home')}
       />
       <TabItem
-        label="Log"
-        active={activeTab === 'log'}
-        onPress={() => onChange('log')}
+        label="Highlights"
+        active={activeTab === 'highlights'}
+        onPress={() => onChange('highlights')}
       />
-      <TabItem
-        label="History"
-        active={activeTab === 'history'}
-        onPress={() => onChange('history')}
-      />
+      <Pressable style={styles.logFab} onPress={onLogPress}>
+        <Text style={styles.logFabPlus}>+</Text>
+        <Text style={styles.logFabLabel}>Log</Text>
+      </Pressable>
       <TabItem
         label="Settings"
         active={activeTab === 'settings'}
@@ -1931,7 +1963,7 @@ const styles = StyleSheet.create({
   scroll: {
     paddingHorizontal: 18,
     paddingTop: 14,
-    paddingBottom: 40,
+    paddingBottom: 120,
   },
   hero: {
     backgroundColor: COLORS.card,
@@ -1940,6 +1972,29 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: COLORS.border,
     gap: 12,
+    overflow: 'hidden',
+  },
+  heroPremium: {
+    backgroundColor: '#fff5e8',
+    borderColor: '#f2c991',
+    shadowColor: '#c98d3f',
+    shadowOpacity: 0.16,
+    shadowRadius: 18,
+    shadowOffset: {
+      width: 0,
+      height: 10,
+    },
+    elevation: 4,
+  },
+  heroRibbon: {
+    position: 'absolute',
+    top: -30,
+    right: -45,
+    width: 160,
+    height: 90,
+    borderRadius: 80,
+    backgroundColor: '#f7cd73',
+    opacity: 0.28,
   },
   heroRow: {
     flexDirection: 'row',
@@ -2092,6 +2147,11 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 10,
+  },
+  timeSelect: {
+    flex: 1,
+    minWidth: 130,
+    gap: 8,
   },
   inline: {
     flexDirection: 'row',
@@ -2428,12 +2488,14 @@ const styles = StyleSheet.create({
   },
   tabBar: {
     flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'flex-end',
     backgroundColor: '#fff7ec',
     borderTopWidth: 1,
     borderTopColor: COLORS.border,
-    paddingTop: 8,
+    paddingTop: 6,
     paddingBottom: 10,
-    paddingHorizontal: 8,
+    paddingHorizontal: 12,
   },
   tabItem: {
     flex: 1,
@@ -2457,6 +2519,39 @@ const styles = StyleSheet.create({
     height: 3,
     borderRadius: 999,
     backgroundColor: COLORS.coral,
+  },
+  logFab: {
+    marginTop: -22,
+    width: 72,
+    height: 72,
+    borderRadius: 999,
+    backgroundColor: COLORS.coral,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 1,
+    borderWidth: 4,
+    borderColor: '#fff7ec',
+    shadowColor: '#bb4f30',
+    shadowOpacity: 0.32,
+    shadowRadius: 14,
+    shadowOffset: {
+      width: 0,
+      height: 8,
+    },
+    elevation: 6,
+  },
+  logFabPlus: {
+    color: '#fffaf4',
+    fontFamily: 'Avenir Next',
+    fontWeight: '900',
+    fontSize: 20,
+    lineHeight: 22,
+  },
+  logFabLabel: {
+    color: '#fffaf4',
+    fontFamily: 'Avenir Next',
+    fontWeight: '800',
+    fontSize: 11,
   },
   overlay: {
     flex: 1,

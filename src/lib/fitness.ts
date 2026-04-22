@@ -1,4 +1,5 @@
 import { DashboardStats, ExerciseCounts, Profile, Session, WeightEntry } from '../types';
+import { ALL_WORKOUTS_TABLE } from './workouts';
 import {
   addDays,
   dateFromKey,
@@ -13,7 +14,7 @@ import {
 } from './date';
 
 export function totalReps(counts: ExerciseCounts) {
-  return counts.pushUps + counts.pullUps + counts.squats;
+  return Object.values(counts).reduce((sum, value) => sum + Math.max(0, Number(value) || 0), 0);
 }
 
 export function totalCalories(sessions: Session[]) {
@@ -37,12 +38,22 @@ export function calculateCalories({
 }) {
   const safeWeightKg = Math.max(35, Math.min(250, weightKg || 75));
   const caloriesPerMinuteAtMet = (met: number) => (met * 3.5 * safeWeightKg) / 200;
+  const workoutMap = new Map(ALL_WORKOUTS_TABLE.map((workout) => [workout.key, workout]));
+  let calories = 0;
 
-  const pushUpsCalories = (counts.pushUps * 2 * caloriesPerMinuteAtMet(8)) / 60;
-  const pullUpsCalories = (counts.pullUps * 3 * caloriesPerMinuteAtMet(8.5)) / 60;
-  const squatsCalories = (counts.squats * 2 * caloriesPerMinuteAtMet(5.5)) / 60;
+  for (const [key, rawCount] of Object.entries(counts)) {
+    const count = Math.max(0, Number(rawCount) || 0);
+    if (count === 0) {
+      continue;
+    }
 
-  return Math.max(0, pushUpsCalories + pullUpsCalories + squatsCalories);
+    const workout = workoutMap.get(key);
+    const met = workout?.met ?? 6;
+    const secondsPerRep = workout?.secondsPerRep ?? 2;
+    calories += (count * secondsPerRep * caloriesPerMinuteAtMet(met)) / 60;
+  }
+
+  return Math.max(0, calories);
 }
 
 function average(values: number[]) {
@@ -87,6 +98,31 @@ function mapTotals(
   return totals;
 }
 
+function mapExerciseTotals(
+  sessions: Session[],
+  keyBuilder: (date: Date) => string
+) {
+  const totals = new Map<string, Record<string, number>>();
+
+  for (const session of sessions) {
+    const bucketKey = keyBuilder(new Date(session.timestamp));
+    const bucket = totals.get(bucketKey) ?? {};
+
+    for (const [exerciseKey, rawCount] of Object.entries(session.counts)) {
+      const count = Math.max(0, Number(rawCount) || 0);
+      if (count === 0) {
+        continue;
+      }
+
+      bucket[exerciseKey] = (bucket[exerciseKey] ?? 0) + count;
+    }
+
+    totals.set(bucketKey, bucket);
+  }
+
+  return totals;
+}
+
 function mapCalories(
   sessions: Session[],
   keyBuilder: (date: Date) => string
@@ -119,6 +155,9 @@ function buildComparisons(sessions: Session[], now: Date) {
       weeklyAverageReps: 0,
       weeklyAverageCalories: 0,
       rollingWeeklyAverage: 0,
+      totalByExercise: {},
+      todayByExercise: {},
+      weekByExercise: {},
     };
   }
 
@@ -136,6 +175,8 @@ function buildComparisons(sessions: Session[], now: Date) {
   const yearTotals = mapTotals(sessions, (date) => keyForYear(date));
   const dayCaloriesTotals = mapCalories(sessions, (date) => todayKey(date));
   const weekCaloriesTotals = mapCalories(sessions, (date) => keyForWeek(date));
+  const dayExerciseTotals = mapExerciseTotals(sessions, (date) => todayKey(date));
+  const weekExerciseTotals = mapExerciseTotals(sessions, (date) => keyForWeek(date));
 
   const dailySeries = dailyKeys.map((key) => dayTotals.get(key) ?? 0);
   const weeklySeries = weeklyKeys.map((key) => weekTotals.get(key) ?? 0);
@@ -154,6 +195,23 @@ function buildComparisons(sessions: Session[], now: Date) {
       ? currentWeekTotal
       : rollingSource.reduce((sum, value) => sum + value, 0) / rollingSource.length;
 
+  const currentDayKey = dailyKeys[dailyKeys.length - 1] ?? '';
+  const currentWeekKey = weeklyKeys[weeklyKeys.length - 1] ?? '';
+  const totalByExercise: Record<string, number> = {};
+  const todayByExercise = dayExerciseTotals.get(currentDayKey) ?? {};
+  const weekByExercise = weekExerciseTotals.get(currentWeekKey) ?? {};
+
+  for (const session of sessions) {
+    for (const [exerciseKey, rawCount] of Object.entries(session.counts)) {
+      const count = Math.max(0, Number(rawCount) || 0);
+      if (count === 0) {
+        continue;
+      }
+
+      totalByExercise[exerciseKey] = (totalByExercise[exerciseKey] ?? 0) + count;
+    }
+  }
+
   return {
     comparisons: [
       buildComparison('Today', dailySeries, dailySeries.length - 1),
@@ -170,6 +228,9 @@ function buildComparisons(sessions: Session[], now: Date) {
     weeklyAverageReps: average(weeklySeries),
     weeklyAverageCalories: average(weeklyCaloriesSeries),
     rollingWeeklyAverage,
+    totalByExercise,
+    todayByExercise,
+    weekByExercise,
   };
 }
 
@@ -254,6 +315,9 @@ export function buildDashboardStats(sessions: Session[], now = new Date()): Dash
     weeklyAverageReps: comparisonSummary.weeklyAverageReps,
     weeklyAverageCalories: comparisonSummary.weeklyAverageCalories,
     rollingWeeklyAverage: comparisonSummary.rollingWeeklyAverage,
+    totalByExercise: comparisonSummary.totalByExercise,
+    todayByExercise: comparisonSummary.todayByExercise,
+    weekByExercise: comparisonSummary.weekByExercise,
     comparisons: comparisonSummary.comparisons,
   };
 }

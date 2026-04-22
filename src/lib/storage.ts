@@ -1,5 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AppData, Profile, ReminderCount, ToneLevel } from '../types';
+import { DEFAULT_USER_WORKOUT_KEYS } from './workouts';
 
 const STORAGE_KEY = 'move-your-ass/app-data/v1';
 
@@ -41,6 +42,21 @@ function normalizeProfile(raw: unknown): Profile | null {
   const source = raw as Record<string, unknown>;
   const heightCm = Number(source.heightCm);
   const startingWeightKg = Number(source.startingWeightKg);
+  const reminderStartHour = Number(source.reminderStartHour);
+  const reminderEndHour = Number(source.reminderEndHour);
+  const trackedExerciseKeys = Array.isArray(source.trackedExerciseKeys)
+    ? source.trackedExerciseKeys.filter(
+        (item): item is string => typeof item === 'string' && item.length > 0
+      )
+    : DEFAULT_USER_WORKOUT_KEYS;
+
+  const safeStartHour = Number.isFinite(reminderStartHour)
+    ? clamp(Math.round(reminderStartHour), 5, 22)
+    : 9;
+  const safeEndHour = Number.isFinite(reminderEndHour)
+    ? clamp(Math.round(reminderEndHour), 6, 23)
+    : 21;
+  const adjustedEndHour = safeEndHour <= safeStartHour ? Math.min(23, safeStartHour + 1) : safeEndHour;
 
   return {
     heightCm: Number.isFinite(heightCm) ? clamp(heightCm, 120, 230) : 178,
@@ -49,6 +65,9 @@ function normalizeProfile(raw: unknown): Profile | null {
       : 82,
     tone: normalizeTone(source.tone),
     reminderCount: normalizeReminderCount(source.reminderCount ?? source.reminderTimes),
+    reminderStartHour: safeStartHour,
+    reminderEndHour: adjustedEndHour,
+    trackedExerciseKeys: trackedExerciseKeys.length > 0 ? trackedExerciseKeys : DEFAULT_USER_WORKOUT_KEYS,
     permissionStatus:
       source.permissionStatus === 'granted' ||
       source.permissionStatus === 'denied' ||
@@ -60,6 +79,45 @@ function normalizeProfile(raw: unknown): Profile | null {
         ? source.updatedAt
         : new Date().toISOString(),
   };
+}
+
+function normalizeCounts(raw: unknown) {
+  if (!raw || typeof raw !== 'object') {
+    return {};
+  }
+
+  const source = raw as Record<string, unknown>;
+  const normalized: Record<string, number> = {};
+
+  for (const [key, value] of Object.entries(source)) {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      normalized[key] = Math.floor(parsed);
+    }
+  }
+
+  return normalized;
+}
+
+function normalizeSessions(raw: unknown) {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+
+  return raw
+    .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
+    .map((session) => ({
+      id:
+        typeof session.id === 'string' && session.id.length > 0
+          ? session.id
+          : `session-${Date.now()}-${Math.random()}`,
+      timestamp:
+        typeof session.timestamp === 'string' && session.timestamp.length > 0
+          ? session.timestamp
+          : new Date().toISOString(),
+      counts: normalizeCounts(session.counts),
+      calories: Number.isFinite(Number(session.calories)) ? Number(session.calories) : 0,
+    }));
 }
 
 export async function loadAppData() {
@@ -74,7 +132,7 @@ export async function loadAppData() {
 
     return {
       profile: normalizeProfile(parsed.profile),
-      sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
+      sessions: normalizeSessions(parsed.sessions),
       weights: Array.isArray(parsed.weights) ? parsed.weights : [],
     };
   } catch {

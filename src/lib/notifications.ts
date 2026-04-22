@@ -4,8 +4,6 @@ import { addDays, startOfDay } from './date';
 import { NotificationPermission, Profile, ToneLevel } from '../types';
 
 const MAX_PENDING_NOTIFICATIONS = 56;
-const REMINDER_START_HOUR = 9;
-const REMINDER_END_HOUR = 21;
 
 function normalizePermission(
   permission: Notifications.NotificationPermissionsStatus
@@ -66,9 +64,16 @@ function randomInt(min: number, max: number) {
   return Math.floor(Math.random() * (max - min + 1)) + min;
 }
 
-function reminderDatesForDay(day: Date, reminderCount: number) {
-  const startMinutes = REMINDER_START_HOUR * 60;
-  const endMinutes = REMINDER_END_HOUR * 60;
+function reminderDatesForDay(
+  day: Date,
+  reminderCount: number,
+  reminderStartHour: number,
+  reminderEndHour: number
+) {
+  const safeStartHour = Math.max(5, Math.min(22, Math.round(reminderStartHour)));
+  const safeEndHour = Math.max(safeStartHour + 1, Math.min(23, Math.round(reminderEndHour)));
+  const startMinutes = safeStartHour * 60;
+  const endMinutes = safeEndHour * 60;
   const totalMinutes = endMinutes - startMinutes;
   const segmentSize = totalMinutes / Math.max(reminderCount, 1);
   const dates: Date[] = [];
@@ -117,7 +122,12 @@ export async function syncReminderSchedule(profile: Profile) {
 
   for (let dayOffset = 0; dayOffset < horizonDays; dayOffset += 1) {
     const currentDay = addDays(baseDay, dayOffset);
-    const reminderDates = reminderDatesForDay(currentDay, profile.reminderCount);
+    const reminderDates = reminderDatesForDay(
+      currentDay,
+      profile.reminderCount,
+      profile.reminderStartHour,
+      profile.reminderEndHour
+    );
 
     for (const reminderDate of reminderDates) {
       if (reminderDate <= now) {

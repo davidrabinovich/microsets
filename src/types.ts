@@ -3,10 +3,14 @@ export type ReminderCount = 2 | 3 | 4 | 5 | 6 | 7 | 8;
 
 export type NotificationPermission = 'undetermined' | 'granted' | 'denied';
 
-export type ExerciseCounts = {
-  pushUps: number;
-  pullUps: number;
-  squats: number;
+export type ExerciseCounts = Record<string, number>;
+
+export type WorkoutDefinition = {
+  key: string;
+  label: string;
+  color: string;
+  met: number;
+  secondsPerRep: number;
 };
 
 export type Profile = {
@@ -14,6 +18,9 @@ export type Profile = {
   startingWeightKg: number;
   tone: ToneLevel;
   reminderCount: ReminderCount;
+  reminderStartHour: number;
+  reminderEndHour: number;
+  trackedExerciseKeys: string[];
   permissionStatus: NotificationPermission;
   updatedAt: string;
 };
@@ -59,5 +66,8 @@ export type DashboardStats = {
   weeklyAverageReps: number;
   weeklyAverageCalories: number;
   rollingWeeklyAverage: number;
+  totalByExercise: Record<string, number>;
+  todayByExercise: Record<string, number>;
+  weekByExercise: Record<string, number>;
   comparisons: Comparison[];
 };
