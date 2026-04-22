@@ -32,7 +32,8 @@
       "predictiveBackGestureEnabled": false
     },
     "plugins": [
-      "expo-notifications"
+      "expo-notifications",
+      "expo-web-browser"
     ],
     "web": {
       "favicon": "./assets/favicon.png"

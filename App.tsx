@@ -1,13 +1,16 @@
 import { useEffect, useState } from 'react';
+import { makeRedirectUri } from 'expo-auth-session';
 import { StatusBar } from 'expo-status-bar';
 import * as Haptics from 'expo-haptics';
 import * as Notifications from 'expo-notifications';
+import * as WebBrowser from 'expo-web-browser';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { Session as SupabaseSession, User } from '@supabase/supabase-js';
 import {
   Alert,
   AppState,
   KeyboardAvoidingView,
-  Linking,
+  Linking as RNLinking,
   Modal,
   Platform,
   Pressable,
@@ -38,6 +41,7 @@ import {
 } from './src/lib/notifications';
 import { loadAppData, saveAppData } from './src/lib/storage';
 import { buildExportText } from './src/lib/export';
+import { supabase, supabaseConfigError } from './src/lib/supabase';
 import {
   AppData,
   ExerciseCounts,
@@ -54,6 +58,8 @@ Notifications.setNotificationHandler({
     shouldShowList: true,
   }),
 });
+
+WebBrowser.maybeCompleteAuthSession();
 
 const COLORS = {
   bg: '#f7f1e3',
@@ -89,6 +95,57 @@ const CM_PER_IN = 2.54;
 const REMINDER_PROMPT_KEY = 'move-your-ass/last-prompted-reminder-id/v1';
 
 type AppTab = 'home' | 'log' | 'history' | 'settings';
+type AuthMode = 'login' | 'signup';
+
+type AuthDraft = {
+  email: string;
+  username: string;
+  password: string;
+};
+
+function createAuthDraft(): AuthDraft {
+  return {
+    email: '',
+    username: '',
+    password: '',
+  };
+}
+
+function userDisplayName(user: User | null) {
+  if (!user) {
+    return '';
+  }
+
+  const username = user.user_metadata?.username;
+  if (typeof username === 'string' && username.trim().length > 0) {
+    return username.trim();
+  }
+
+  const fullName = user.user_metadata?.full_name;
+  if (typeof fullName === 'string' && fullName.trim().length > 0) {
+    return fullName.trim();
+  }
+
+  const name = user.user_metadata?.name;
+  if (typeof name === 'string' && name.trim().length > 0) {
+    return name.trim();
+  }
+
+  if (typeof user.email === 'string' && user.email.length > 0) {
+    return user.email.split('@')[0];
+  }
+
+  return 'Athlete';
+}
+
+function hasRequiredUsername(user: User | null) {
+  if (!user) {
+    return false;
+  }
+
+  const username = user.user_metadata?.username;
+  return typeof username === 'string' && username.trim().length > 0;
+}
 
 function progressRatio(current: number, baseline: number) {
   const target = Math.max(current, baseline, 1);
@@ -125,6 +182,10 @@ function zeroCounts(): ExerciseCounts {
 }
 
 export default function App() {
+  const redirectTo = makeRedirectUri({
+    scheme: 'moveyourass',
+    path: 'auth/callback',
+  });
   const [appData, setAppData] = useState<AppData>(EMPTY_APP_DATA);
   const [isBooting, setIsBooting] = useState(true);
   const [activeTab, setActiveTab] = useState<AppTab>('home');
@@ -139,11 +200,25 @@ export default function App() {
   const [isLoggingWeight, setIsLoggingWeight] = useState(false);
   const [isSharing, setIsSharing] = useState(false);
   const [selectedSession, setSelectedSession] = useState<Session | null>(null);
+  const [authMode, setAuthMode] = useState<AuthMode>('login');
+  const [authDraft, setAuthDraft] = useState<AuthDraft>(createAuthDraft());
+  const [session, setSession] = useState<SupabaseSession | null>(null);
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [usernameInput, setUsernameInput] = useState('');
+  const [authError, setAuthError] = useState('');
+  const [isAuthSubmitting, setIsAuthSubmitting] = useState(false);
+  const [isOAuthSubmitting, setIsOAuthSubmitting] = useState(false);
+  const [isSavingUsername, setIsSavingUsername] = useState(false);
+  const [isSigningOut, setIsSigningOut] = useState(false);
+  const [isAuthBooting, setIsAuthBooting] = useState(true);
 
   const profile = appData.profile;
   const latestWeight = currentWeightKg(profile, appData.weights);
   const stats = buildDashboardStats(appData.sessions);
   const notificationsOff = profile ? profile.permissionStatus !== 'granted' : false;
+  const isAuthed = session !== null;
+  const needsUsername = isAuthed && !hasRequiredUsername(authUser);
+  const greetingName = userDisplayName(authUser);
 
   function isReminderNotification(
     notification:
@@ -225,6 +300,7 @@ export default function App() {
     setPendingReminderId(null);
     setLastPromptedReminderId(reminderId);
     await AsyncStorage.setItem(REMINDER_PROMPT_KEY, reminderId);
+    await Notifications.clearLastNotificationResponseAsync();
     Alert.alert(
       'Reminder check-in',
       'You just got a workout reminder. Want to log a quick session now?',
@@ -236,6 +312,252 @@ export default function App() {
         },
       ]
     );
+  }
+
+  function updateAuthDraft<K extends keyof AuthDraft>(key: K, value: AuthDraft[K]) {
+    setAuthDraft((current) => ({
+      ...current,
+      [key]: value,
+    }));
+  }
+
+  function switchAuthMode(nextMode: AuthMode) {
+    setAuthMode(nextMode);
+    setAuthError('');
+  }
+
+  useEffect(() => {
+    if (!supabase) {
+      setIsAuthBooting(false);
+      return;
+    }
+
+    let isMounted = true;
+
+    void supabase.auth
+      .getSession()
+      .then(({ data }) => {
+        if (!isMounted) {
+          return;
+        }
+
+        setSession(data.session);
+        setAuthUser(data.session?.user ?? null);
+        setUsernameInput(userDisplayName(data.session?.user ?? null));
+      })
+      .finally(() => {
+        if (isMounted) {
+          setIsAuthBooting(false);
+        }
+      });
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      if (!isMounted) {
+        return;
+      }
+
+      setSession(nextSession);
+      setAuthUser(nextSession?.user ?? null);
+      if (!nextSession) {
+        setUsernameInput('');
+      } else {
+        setUsernameInput(userDisplayName(nextSession.user));
+      }
+    });
+
+    return () => {
+      isMounted = false;
+      subscription.unsubscribe();
+    };
+  }, []);
+
+  async function handleEmailAuth() {
+    if (!supabase) {
+      setAuthError(supabaseConfigError ?? 'Supabase is not configured.');
+      return;
+    }
+
+    const email = authDraft.email.trim().toLowerCase();
+    const username = authDraft.username.trim();
+    const password = authDraft.password;
+
+    if (!email || !password) {
+      setAuthError('Email and password are required.');
+      return;
+    }
+
+    if (authMode === 'signup' && username.length < 2) {
+      setAuthError('Enter a username with at least 2 characters.');
+      return;
+    }
+
+    setAuthError('');
+    setIsAuthSubmitting(true);
+
+    try {
+      if (authMode === 'signup') {
+        const { data, error } = await supabase.auth.signUp({
+          email,
+          password,
+          options: {
+            data: {
+              username,
+              full_name: username,
+              name: username,
+            },
+            emailRedirectTo: redirectTo,
+          },
+        });
+
+        if (error) {
+          throw error;
+        }
+
+        if (!data.session) {
+          setAuthError('Check your email to confirm your account, then log in.');
+          setAuthMode('login');
+          return;
+        }
+      } else {
+        const { error } = await supabase.auth.signInWithPassword({
+          email,
+          password,
+        });
+
+        if (error) {
+          throw error;
+        }
+      }
+
+      setAuthDraft(createAuthDraft());
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Authentication failed.';
+      setAuthError(message);
+    } finally {
+      setIsAuthSubmitting(false);
+    }
+  }
+
+  async function handleOAuth(provider: 'google' | 'apple') {
+    if (!supabase) {
+      setAuthError(supabaseConfigError ?? 'Supabase is not configured.');
+      return;
+    }
+
+    setAuthError('');
+    setIsOAuthSubmitting(true);
+
+    try {
+      const { data, error } = await supabase.auth.signInWithOAuth({
+        provider,
+        options: {
+          redirectTo,
+          skipBrowserRedirect: true,
+        },
+      });
+
+      if (error) {
+        throw error;
+      }
+
+      if (!data.url) {
+        throw new Error('Could not start OAuth sign-in.');
+      }
+
+      const authResult = await WebBrowser.openAuthSessionAsync(data.url, redirectTo);
+      if (authResult.type !== 'success' || !authResult.url) {
+        return;
+      }
+
+      const callbackUrl = new URL(authResult.url);
+      const oauthError =
+        callbackUrl.searchParams.get('error_description') ??
+        callbackUrl.searchParams.get('error');
+      if (oauthError) {
+        throw new Error(oauthError);
+      }
+
+      const code = callbackUrl.searchParams.get('code');
+      if (!code) {
+        throw new Error('OAuth redirect was missing an authorization code.');
+      }
+
+      const { error: exchangeError } = await supabase.auth.exchangeCodeForSession(code);
+      if (exchangeError) {
+        throw exchangeError;
+      }
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Could not complete social sign-in.';
+      setAuthError(message);
+    } finally {
+      setIsOAuthSubmitting(false);
+    }
+  }
+
+  async function handleSaveUsername() {
+    if (!supabase || !authUser) {
+      return;
+    }
+
+    const username = usernameInput.trim();
+    if (username.length < 2) {
+      setAuthError('Username must be at least 2 characters.');
+      return;
+    }
+
+    setAuthError('');
+    setIsSavingUsername(true);
+
+    try {
+      const { data, error } = await supabase.auth.updateUser({
+        data: {
+          username,
+          full_name: username,
+          name: username,
+        },
+      });
+
+      if (error) {
+        throw error;
+      }
+
+      if (data.user) {
+        setAuthUser(data.user);
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Could not save username.';
+      setAuthError(message);
+    } finally {
+      setIsSavingUsername(false);
+    }
+  }
+
+  async function handleSignOut() {
+    if (!supabase) {
+      return;
+    }
+
+    setIsSigningOut(true);
+
+    try {
+      const { error } = await supabase.auth.signOut();
+      if (error) {
+        throw error;
+      }
+
+      setActiveTab('home');
+      setAuthDraft(createAuthDraft());
+      setAuthMode('login');
+      setAuthError('');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Could not sign out.';
+      setStatusMessage(message);
+    } finally {
+      setIsSigningOut(false);
+    }
   }
 
   useEffect(() => {
@@ -349,7 +671,7 @@ export default function App() {
     }
 
     if (profile.permissionStatus === 'denied') {
-      await Linking.openSettings();
+      await RNLinking.openSettings();
       return;
     }
 
@@ -626,13 +948,49 @@ export default function App() {
     }
   }
 
-  if (isBooting) {
+  if (isBooting || isAuthBooting) {
     return (
       <SafeAreaView style={styles.centered}>
         <StatusBar style="dark" />
         <BackgroundDecor />
         <Text style={styles.brand}>Move Your Ass</Text>
         <Text style={styles.loadingCopy}>Loading your iPhone-first workout loop...</Text>
+      </SafeAreaView>
+    );
+  }
+
+  if (!isAuthed) {
+    return (
+      <SafeAreaView style={styles.screen}>
+        <StatusBar style="dark" />
+        <BackgroundDecor />
+        <AuthSheet
+          draft={authDraft}
+          mode={authMode}
+          isBusy={isAuthSubmitting || isOAuthSubmitting}
+          errorMessage={supabaseConfigError ?? authError}
+          onDraftChange={updateAuthDraft}
+          onModeChange={switchAuthMode}
+          onSubmit={handleEmailAuth}
+          onGoogle={() => void handleOAuth('google')}
+          onApple={() => void handleOAuth('apple')}
+        />
+      </SafeAreaView>
+    );
+  }
+
+  if (needsUsername) {
+    return (
+      <SafeAreaView style={styles.screen}>
+        <StatusBar style="dark" />
+        <BackgroundDecor />
+        <UsernameSheet
+          value={usernameInput}
+          isSaving={isSavingUsername}
+          errorMessage={authError}
+          onChange={setUsernameInput}
+          onSave={handleSaveUsername}
+        />
       </SafeAreaView>
     );
   }
@@ -696,7 +1054,7 @@ export default function App() {
             </View>
             <Text style={styles.brand}>Move Your Ass</Text>
             <Text style={styles.heroCopy}>
-              Fast reps, sharp reminders, clean tracking. Log quickly and get back to your day.
+              Welcome back, {greetingName}. Fast reps, sharp reminders, clean tracking.
             </Text>
             <View style={styles.pills}>
               <Pill label={`${profile.reminderCount} nudges / day`} accent />
@@ -837,7 +1195,7 @@ export default function App() {
               pull-ups (8.5 MET, ~3s), squats (5.5 MET, ~2s).
             </Text>
             {profile.permissionStatus === 'denied' ? (
-              <Pressable onPress={() => void Linking.openSettings()}>
+              <Pressable onPress={() => void RNLinking.openSettings()}>
                 <Text style={styles.link}>Open iPhone notification settings</Text>
               </Pressable>
             ) : null}
@@ -892,6 +1250,9 @@ export default function App() {
           onDraftChange={updateDraftValue}
           onReminderCountChange={updateReminderCount}
           onSave={handleSaveProfile}
+          onLogout={handleSignOut}
+          isSigningOut={isSigningOut}
+          accountLabel={authUser?.email ?? null}
         />
       ) : null}
       <BottomTabBar activeTab={activeTab} onChange={setActiveTab} />
@@ -947,6 +1308,9 @@ type SetupSheetProps = {
   onReminderCountChange: (nextCount: ReminderCount) => void;
   onSave: () => void;
   onClose?: () => void;
+  onLogout?: () => void;
+  isSigningOut?: boolean;
+  accountLabel?: string | null;
 };
 
 function SetupSheet({
@@ -957,6 +1321,9 @@ function SetupSheet({
   onReminderCountChange,
   onSave,
   onClose,
+  onLogout,
+  isSigningOut = false,
+  accountLabel = null,
 }: SetupSheetProps) {
   return (
     <KeyboardAvoidingView
@@ -1033,6 +1400,186 @@ function SetupSheet({
             {isSaving ? 'Saving...' : isOnboarding ? 'Start the app' : 'Save changes'}
           </Text>
         </Pressable>
+        {!isOnboarding && onLogout ? (
+          <View style={styles.card}>
+            <Text style={styles.compareTitle}>Account</Text>
+            <Text style={styles.compareCopy}>{accountLabel ?? 'Signed in'}</Text>
+            <Pressable
+              style={styles.warningButton}
+              onPress={onLogout}
+              disabled={isSigningOut}
+            >
+              <Text style={styles.warningButtonText}>
+                {isSigningOut ? 'Logging out...' : 'Logout'}
+              </Text>
+            </Pressable>
+          </View>
+        ) : null}
+      </ScrollView>
+    </KeyboardAvoidingView>
+  );
+}
+
+function AuthSheet({
+  draft,
+  mode,
+  isBusy,
+  errorMessage,
+  onDraftChange,
+  onModeChange,
+  onSubmit,
+  onGoogle,
+  onApple,
+}: {
+  draft: AuthDraft;
+  mode: AuthMode;
+  isBusy: boolean;
+  errorMessage: string;
+  onDraftChange: <K extends keyof AuthDraft>(key: K, value: AuthDraft[K]) => void;
+  onModeChange: (mode: AuthMode) => void;
+  onSubmit: () => void;
+  onGoogle: () => void;
+  onApple: () => void;
+}) {
+  const isSignup = mode === 'signup';
+
+  return (
+    <KeyboardAvoidingView
+      style={styles.flex}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+    >
+      <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
+        <View style={styles.hero}>
+          <Text style={styles.eyebrow}>{isSignup ? 'Create account' : 'Welcome back'}</Text>
+          <Text style={styles.brand}>Move Your Ass</Text>
+          <Text style={styles.heroCopy}>
+            {isSignup
+              ? 'Create an account to sync your login and keep your progress tied to you.'
+              : 'Log in to continue your streak and reminders.'}
+          </Text>
+        </View>
+
+        <View style={styles.card}>
+          <Text style={styles.fieldLabel}>Email</Text>
+          <TextInput
+            value={draft.email}
+            onChangeText={(value) => onDraftChange('email', value)}
+            keyboardType="email-address"
+            autoCapitalize="none"
+            autoCorrect={false}
+            placeholder="you@email.com"
+            placeholderTextColor="#9d8f83"
+            style={styles.input}
+          />
+
+          {isSignup ? (
+            <>
+              <Text style={styles.fieldLabel}>Username</Text>
+              <TextInput
+                value={draft.username}
+                onChangeText={(value) => onDraftChange('username', value)}
+                autoCapitalize="none"
+                autoCorrect={false}
+                placeholder="username"
+                placeholderTextColor="#9d8f83"
+                style={styles.input}
+              />
+            </>
+          ) : null}
+
+          <Text style={styles.fieldLabel}>Password</Text>
+          <TextInput
+            value={draft.password}
+            onChangeText={(value) => onDraftChange('password', value)}
+            secureTextEntry
+            autoCapitalize="none"
+            autoCorrect={false}
+            placeholder="********"
+            placeholderTextColor="#9d8f83"
+            style={styles.input}
+          />
+
+          {errorMessage ? <Text style={styles.authError}>{errorMessage}</Text> : null}
+
+          <Pressable style={styles.primaryButtonWide} onPress={onSubmit} disabled={isBusy}>
+            <Text style={styles.primaryButtonText}>
+              {isBusy ? 'Please wait...' : isSignup ? 'Create account' : 'Login'}
+            </Text>
+          </Pressable>
+        </View>
+
+        <View style={styles.card}>
+          <Text style={styles.compareTitle}>Continue with</Text>
+          <Pressable style={styles.oauthButton} onPress={onGoogle} disabled={isBusy}>
+            <Text style={styles.oauthButtonText}>Continue with Google</Text>
+          </Pressable>
+          <Pressable style={styles.oauthButton} onPress={onApple} disabled={isBusy}>
+            <Text style={styles.oauthButtonText}>Continue with Apple</Text>
+          </Pressable>
+        </View>
+
+        <View style={[styles.card, styles.tintedCard]}>
+          <Text style={styles.compareCopy}>
+            {isSignup ? 'Already have an account?' : 'Need an account?'}
+          </Text>
+          <Pressable
+            style={styles.softButton}
+            onPress={() => onModeChange(isSignup ? 'login' : 'signup')}
+            disabled={isBusy}
+          >
+            <Text style={styles.softButtonText}>
+              {isSignup ? 'Switch to login' : 'Switch to create account'}
+            </Text>
+          </Pressable>
+        </View>
+      </ScrollView>
+    </KeyboardAvoidingView>
+  );
+}
+
+function UsernameSheet({
+  value,
+  isSaving,
+  errorMessage,
+  onChange,
+  onSave,
+}: {
+  value: string;
+  isSaving: boolean;
+  errorMessage: string;
+  onChange: (next: string) => void;
+  onSave: () => void;
+}) {
+  return (
+    <KeyboardAvoidingView
+      style={styles.flex}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+    >
+      <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
+        <View style={styles.hero}>
+          <Text style={styles.eyebrow}>One more step</Text>
+          <Text style={styles.brand}>Set your username</Text>
+          <Text style={styles.heroCopy}>
+            Your account needs a username so the app can address you consistently.
+          </Text>
+        </View>
+
+        <View style={styles.card}>
+          <Text style={styles.fieldLabel}>Username</Text>
+          <TextInput
+            value={value}
+            onChangeText={onChange}
+            autoCapitalize="none"
+            autoCorrect={false}
+            placeholder="username"
+            placeholderTextColor="#9d8f83"
+            style={styles.input}
+          />
+          {errorMessage ? <Text style={styles.authError}>{errorMessage}</Text> : null}
+          <Pressable style={styles.primaryButtonWide} onPress={onSave} disabled={isSaving}>
+            <Text style={styles.primaryButtonText}>{isSaving ? 'Saving...' : 'Continue'}</Text>
+          </Pressable>
+        </View>
       </ScrollView>
     </KeyboardAvoidingView>
   );
@@ -1577,6 +2124,13 @@ const styles = StyleSheet.create({
     fontSize: 18,
     marginBottom: 16,
   },
+  authError: {
+    color: '#a33d1f',
+    fontFamily: 'Avenir Next',
+    fontWeight: '700',
+    fontSize: 13,
+    marginBottom: 6,
+  },
   inlineInput: {
     flex: 1,
     marginBottom: 0,
@@ -1615,6 +2169,20 @@ const styles = StyleSheet.create({
     fontFamily: 'Avenir Next',
     fontWeight: '800',
     fontSize: 15,
+  },
+  oauthButton: {
+    backgroundColor: '#f4ebdd',
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    paddingHorizontal: 14,
+    paddingVertical: 13,
+  },
+  oauthButtonText: {
+    color: COLORS.ink,
+    fontFamily: 'Avenir Next',
+    fontWeight: '700',
+    fontSize: 14,
   },
   choice: {
     backgroundColor: '#f2eadf',
