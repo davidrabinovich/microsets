@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { makeRedirectUri } from 'expo-auth-session';
 import { StatusBar } from 'expo-status-bar';
 import * as Haptics from 'expo-haptics';
@@ -22,8 +22,10 @@ import {
   Text,
   TextInput,
   View,
+  Image,
 } from 'react-native';
 import {
+  addDays,
   formatSessionStamp,
   todayKey,
 } from './src/lib/date';
@@ -242,6 +244,100 @@ export default function App() {
   const trackedWorkouts = ALL_WORKOUTS_TABLE.filter((workout) =>
     trackedKeys.includes(workout.key)
   );
+  const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hasInitializedAutoSaveRef = useRef(false);
+  const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+  const recentSessions = appData.sessions.filter(
+    (session) => new Date(session.timestamp).getTime() >= sevenDaysAgo
+  );
+  const recentReps = recentSessions.reduce((sum, session) => sum + totalReps(session.counts), 0);
+  const recentCalories = recentSessions.reduce((sum, session) => sum + session.calories, 0);
+  const dailyExerciseTotals = new Map<string, Record<string, number>>();
+  for (const session of appData.sessions) {
+    const dayKey = todayKey(new Date(session.timestamp));
+    const bucket = dailyExerciseTotals.get(dayKey) ?? {};
+
+    for (const [exerciseKey, rawCount] of Object.entries(session.counts)) {
+      const count = Math.max(0, Number(rawCount) || 0);
+      if (count === 0) {
+        continue;
+      }
+
+      bucket[exerciseKey] = (bucket[exerciseKey] ?? 0) + count;
+    }
+
+    dailyExerciseTotals.set(dayKey, bucket);
+  }
+
+  function averageForWindow(exerciseKey: string, endOffsetDays: number, lengthDays: number) {
+    const anchor = new Date();
+    let total = 0;
+
+    for (let index = 0; index < lengthDays; index += 1) {
+      const day = addDays(anchor, -(endOffsetDays + index));
+      const dayKey = todayKey(day);
+      total += dailyExerciseTotals.get(dayKey)?.[exerciseKey] ?? 0;
+    }
+
+    return total / Math.max(1, lengthDays);
+  }
+
+  function bestSingleSession(exerciseKey: string) {
+    return appData.sessions.reduce((best, session) => {
+      const value = Math.max(0, Number(session.counts[exerciseKey]) || 0);
+      return Math.max(best, value);
+    }, 0);
+  }
+
+  const earliestSessionDate =
+    appData.sessions.length > 0
+      ? new Date(
+          Math.min(...appData.sessions.map((session) => new Date(session.timestamp).getTime()))
+        )
+      : null;
+  const daysSinceStart = earliestSessionDate
+    ? Math.max(
+        1,
+        Math.floor((Date.now() - earliestSessionDate.getTime()) / (24 * 60 * 60 * 1000))
+      )
+    : 1;
+  const firstWindowLength = Math.min(30, daysSinceStart);
+  const firstWindowOffset = Math.max(0, daysSinceStart - firstWindowLength);
+
+  const exerciseTrendRows = trackedWorkouts.map((workout) => {
+    const currentWeekDaily = averageForWindow(workout.key, 0, 7);
+    const lastWeekDaily = averageForWindow(workout.key, 7, 7);
+    const lastMonthDaily = averageForWindow(workout.key, 1, 30);
+    const sixMonthsAgoDaily = averageForWindow(workout.key, 180, 30);
+    const lastYearDaily = averageForWindow(workout.key, 365, 30);
+    const firstMonthDaily = averageForWindow(workout.key, firstWindowOffset, firstWindowLength);
+    const bestSession = bestSingleSession(workout.key);
+
+    const deltaVs = (baseline: number) => currentWeekDaily - baseline;
+    const percentVs = (baseline: number) =>
+      baseline <= 0 ? (currentWeekDaily > 0 ? 100 : 0) : ((currentWeekDaily - baseline) / baseline) * 100;
+
+    return {
+      workout,
+      currentWeekDaily,
+      lastWeekDaily,
+      lastMonthDaily,
+      sixMonthsAgoDaily,
+      lastYearDaily,
+      firstMonthDaily,
+      bestSession,
+      deltaVsLastWeek: deltaVs(lastWeekDaily),
+      deltaVsLastMonth: deltaVs(lastMonthDaily),
+      deltaVsSixMonths: deltaVs(sixMonthsAgoDaily),
+      deltaVsLastYear: deltaVs(lastYearDaily),
+      deltaVsStart: deltaVs(firstMonthDaily),
+      pctVsLastWeek: percentVs(lastWeekDaily),
+      pctVsLastMonth: percentVs(lastMonthDaily),
+      pctVsSixMonths: percentVs(sixMonthsAgoDaily),
+      pctVsLastYear: percentVs(lastYearDaily),
+      pctVsStart: percentVs(firstMonthDaily),
+    };
+  });
 
   useEffect(() => {
     contentOpacity.setValue(0);
@@ -284,6 +380,31 @@ export default function App() {
     pulse.start();
     return () => pulse.stop();
   }, [logFabScale]);
+
+  useEffect(() => {
+    if (!profile || isBooting || isAuthBooting) {
+      return;
+    }
+
+    if (!hasInitializedAutoSaveRef.current) {
+      hasInitializedAutoSaveRef.current = true;
+      return;
+    }
+
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+    }
+
+    autoSaveTimerRef.current = setTimeout(() => {
+      void handleAutoSaveProfile();
+    }, 500);
+
+    return () => {
+      if (autoSaveTimerRef.current) {
+        clearTimeout(autoSaveTimerRef.current);
+      }
+    };
+  }, [profileDraft]);
 
   function isReminderNotification(
     notification:
@@ -784,7 +905,8 @@ export default function App() {
     }));
   }
 
-  function parseDraftProfile(): Profile | null {
+  function parseDraftProfile(options?: { silent?: boolean }): Profile | null {
+    const silent = options?.silent ?? false;
     const feet = Number(profileDraft.heightFeet);
     const inches = Number(profileDraft.heightInches);
     const startingWeightLbs = Number(profileDraft.weightLbs);
@@ -795,7 +917,9 @@ export default function App() {
     const reminderEndHour = Math.round(profileDraft.reminderEndHour);
 
     if (!Number.isFinite(feet) || feet < 3 || feet > 8 || !Number.isFinite(inches) || inches < 0 || inches > 11) {
-      Alert.alert('Height needs a real number', 'Use feet and inches, with inches between 0 and 11.');
+      if (!silent) {
+        Alert.alert('Height needs a real number', 'Use feet and inches, with inches between 0 and 11.');
+      }
       return null;
     }
 
@@ -804,22 +928,30 @@ export default function App() {
       startingWeightLbs < 75 ||
       startingWeightLbs > 550
     ) {
-      Alert.alert('Weight needs a real number', 'Use pounds between 75 and 550.');
+      if (!silent) {
+        Alert.alert('Weight needs a real number', 'Use pounds between 75 and 550.');
+      }
       return null;
     }
 
     if (!Number.isFinite(heightCm) || heightCm < 120 || heightCm > 230) {
-      Alert.alert('Height is out of range', 'Use a height between 3\'11" and 7\'6".');
+      if (!silent) {
+        Alert.alert('Height is out of range', 'Use a height between 3\'11" and 7\'6".');
+      }
       return null;
     }
 
     if (reminderStartHour < 5 || reminderStartHour > 22 || reminderEndHour < 6 || reminderEndHour > 23) {
-      Alert.alert('Reminder window is out of range', 'Choose a wake/sleep window between 5 AM and 11 PM.');
+      if (!silent) {
+        Alert.alert('Reminder window is out of range', 'Choose a wake/sleep window between 5 AM and 11 PM.');
+      }
       return null;
     }
 
     if (reminderEndHour <= reminderStartHour) {
-      Alert.alert('Reminder window is invalid', 'Sleep time must be later than wake time.');
+      if (!silent) {
+        Alert.alert('Reminder window is invalid', 'Sleep time must be later than wake time.');
+      }
       return null;
     }
 
@@ -950,6 +1082,55 @@ export default function App() {
     }
   }
 
+  async function handleAutoSaveProfile() {
+    if (!profile) {
+      return;
+    }
+
+    const nextProfileBase = parseDraftProfile({ silent: true });
+    if (!nextProfileBase) {
+      return;
+    }
+
+    const nextProfile: Profile = {
+      ...nextProfileBase,
+      permissionStatus: profile.permissionStatus,
+    };
+
+    const unchanged =
+      profile.heightCm === nextProfile.heightCm &&
+      profile.startingWeightKg === nextProfile.startingWeightKg &&
+      profile.reminderCount === nextProfile.reminderCount &&
+      profile.reminderStartHour === nextProfile.reminderStartHour &&
+      profile.reminderEndHour === nextProfile.reminderEndHour;
+
+    if (unchanged) {
+      return;
+    }
+
+    setIsSavingProfile(true);
+
+    try {
+      const nextData: AppData = {
+        ...appData,
+        profile: nextProfile,
+      };
+
+      setAppData(nextData);
+      await saveAppData(nextData);
+
+      if (nextProfile.permissionStatus === 'granted') {
+        await syncReminderSchedule(nextProfile);
+      }
+      setStatusMessage('Settings saved.');
+    } catch (error) {
+      console.error(error);
+      setStatusMessage('Could not auto-save settings. Check your latest edits.');
+    } finally {
+      setIsSavingProfile(false);
+    }
+  }
+
   if (isBooting || isAuthBooting) {
     return (
       <SafeAreaView style={styles.centered}>
@@ -1065,6 +1246,7 @@ export default function App() {
               </Pressable>
             </View>
             <Text style={styles.brand}>Move Your Ass</Text>
+            <BrandMark />
             <Text style={styles.heroCopy}>
               {greetingName}, keep the streak moving. Short sets, fast logging, zero friction.
             </Text>
@@ -1101,6 +1283,20 @@ export default function App() {
             <SmallStat label="Calories" value={stats.totalCalories.toFixed(1)} />
             <SmallStat label="Current streak" value={`${stats.currentStreak}d`} />
             <SmallStat label="Best streak" value={`${stats.longestStreak}d`} />
+          </View>
+          <View style={styles.card}>
+            <Text style={styles.compareTitle}>Last 7 days</Text>
+            <Text style={styles.compareCopy}>
+              {recentSessions.length} sessions, {recentReps} reps, {recentCalories.toFixed(1)} calories.
+            </Text>
+            <View style={styles.row}>
+              <Pressable style={styles.softButton} onPress={() => setActiveTab('history')}>
+                <Text style={styles.softButtonText}>Open history</Text>
+              </Pressable>
+              <Pressable style={styles.softButton} onPress={() => setActiveTab('stats')}>
+                <Text style={styles.softButtonText}>Deep stats</Text>
+              </Pressable>
+            </View>
           </View>
           </AnimatedReveal>
 
@@ -1164,6 +1360,15 @@ export default function App() {
             />
           </View>
           </AnimatedReveal>
+          <AnimatedReveal delay={260}>
+            <View style={[styles.card, styles.tintedCard]}>
+              <Text style={styles.compareTitle}>Why this works</Text>
+              <Text style={styles.compareCopy}>
+                Short sets reduce friction. Consistent reps over days beat occasional perfect
+                workouts. Keep logging small wins and the streak compounds.
+              </Text>
+            </View>
+          </AnimatedReveal>
         </ScrollView>
         </Animated.View>
       ) : null}
@@ -1176,10 +1381,17 @@ export default function App() {
           }}
         >
         <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
+          <BrandGallery />
           <SectionTitle
             title="Stats"
-            subtitle="A full table view of all workouts and your tracked set."
+            subtitle="Performance, consistency, and per-workout trends."
           />
+          <View style={styles.grid}>
+            <SmallStat label="Current streak" value={`${stats.currentStreak}d`} accent />
+            <SmallStat label="Best streak" value={`${stats.longestStreak}d`} />
+            <SmallStat label="7-day reps" value={`${recentReps}`} />
+            <SmallStat label="7-day cal" value={`${recentCalories.toFixed(1)}`} />
+          </View>
           <SectionTitle
             title="Momentum"
             subtitle="Totals compared against your own running averages."
@@ -1214,6 +1426,54 @@ export default function App() {
               )}
               accentColor={COLORS.olive}
             />
+          </View>
+          <SectionTitle
+            title="Per-workout momentum"
+            subtitle="Average reps per day this week versus key historical windows."
+          />
+          <View style={styles.stackWide}>
+            {exerciseTrendRows.map((row) => {
+              return (
+                <View key={row.workout.key} style={styles.card}>
+                  <View style={styles.compareHeader}>
+                    <Text style={styles.compareTitle}>{row.workout.label}</Text>
+                    <Text style={styles.calories}>{row.currentWeekDaily.toFixed(1)} / day</Text>
+                  </View>
+                  <View style={styles.gridTight}>
+                    <MetricTile
+                      label="vs last week"
+                      value={`${row.deltaVsLastWeek >= 0 ? '+' : ''}${row.deltaVsLastWeek.toFixed(1)}`}
+                      tone={row.deltaVsLastWeek >= 0 ? 'up' : 'down'}
+                    />
+                    <MetricTile
+                      label="vs last month"
+                      value={`${row.deltaVsLastMonth >= 0 ? '+' : ''}${row.deltaVsLastMonth.toFixed(1)}`}
+                      tone={row.deltaVsLastMonth >= 0 ? 'up' : 'down'}
+                    />
+                    <MetricTile
+                      label="vs 6 months ago"
+                      value={`${row.deltaVsSixMonths >= 0 ? '+' : ''}${row.deltaVsSixMonths.toFixed(1)}`}
+                      tone={row.deltaVsSixMonths >= 0 ? 'up' : 'down'}
+                    />
+                    <MetricTile
+                      label="vs last year"
+                      value={`${row.deltaVsLastYear >= 0 ? '+' : ''}${row.deltaVsLastYear.toFixed(1)}`}
+                      tone={row.deltaVsLastYear >= 0 ? 'up' : 'down'}
+                    />
+                  </View>
+                  <Text style={styles.compareCopy}>
+                    Daily averages: last week {row.lastWeekDaily.toFixed(1)}, last month{' '}
+                    {row.lastMonthDaily.toFixed(1)}, 6 months ago {row.sixMonthsAgoDaily.toFixed(1)},
+                    last year {row.lastYearDaily.toFixed(1)}.
+                  </Text>
+                  <Text style={styles.compareCopy}>
+                    Best single session: {row.bestSession} reps. Since your first month, daily average is{' '}
+                    {row.deltaVsStart >= 0 ? 'up' : 'down'} {Math.abs(row.deltaVsStart).toFixed(1)} reps (
+                    {row.pctVsStart >= 0 ? '+' : ''}{row.pctVsStart.toFixed(0)}%).
+                  </Text>
+                </View>
+              );
+            })}
           </View>
           <View style={styles.card}>
             <Text style={styles.compareTitle}>All workouts (catalog)</Text>
@@ -1265,6 +1525,54 @@ export default function App() {
               </Text>
             </View>
           </View>
+          <SectionTitle
+            title="Improvement timeline"
+            subtitle="Your growth by exercise across short and long-term checkpoints."
+          />
+          <View style={styles.stack}>
+            {exerciseTrendRows.map((row) => {
+              const strongestLift = Math.max(
+                row.pctVsLastWeek,
+                row.pctVsLastMonth,
+                row.pctVsSixMonths,
+                row.pctVsLastYear
+              );
+              const weakestLift = Math.min(
+                row.pctVsLastWeek,
+                row.pctVsLastMonth,
+                row.pctVsSixMonths,
+                row.pctVsLastYear
+              );
+
+              return (
+                <View key={row.workout.key} style={styles.card}>
+                  <View style={styles.compareHeader}>
+                    <Text style={styles.compareTitle}>{row.workout.label}</Text>
+                    <Text style={[styles.compareDelta, strongestLift >= 0 ? styles.up : styles.down]}>
+                      Peak lift {strongestLift >= 0 ? '+' : ''}{strongestLift.toFixed(0)}%
+                    </Text>
+                  </View>
+                  <Text style={styles.compareCopy}>
+                    Current daily avg: {row.currentWeekDaily.toFixed(1)} reps.
+                  </Text>
+                  <View style={styles.progressTrack}>
+                    <View
+                      style={[
+                        styles.progressFill,
+                        {
+                          width: `${Math.max(8, Math.min(100, 50 + strongestLift / 2))}%`,
+                          backgroundColor: row.workout.color,
+                        },
+                      ]}
+                    />
+                  </View>
+                  <Text style={styles.compareCopy}>
+                    Range across checkpoints: {weakestLift.toFixed(0)}% to {strongestLift.toFixed(0)}%.
+                  </Text>
+                </View>
+              );
+            })}
+          </View>
         </ScrollView>
         </Animated.View>
       ) : null}
@@ -1277,7 +1585,17 @@ export default function App() {
           }}
         >
           <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
+            <BrandGallery compact />
             <SectionTitle title="History" subtitle="Your former logs, newest first." />
+            <View style={styles.grid}>
+              <SmallStat label="Sessions (7d)" value={`${recentSessions.length}`} accent />
+              <SmallStat label="Reps (7d)" value={`${recentReps}`} />
+              <SmallStat label="Calories (7d)" value={recentCalories.toFixed(1)} />
+              <SmallStat
+                label="Latest"
+                value={appData.sessions[0] ? formatSessionStamp(appData.sessions[0].timestamp).slice(0, 10) : '-'}
+              />
+            </View>
             <View style={styles.stack}>
               {appData.sessions.length === 0 ? (
                 <View style={styles.card}>
@@ -1516,19 +1834,19 @@ function SetupSheet({
           </View>
         ) : null}
 
-        <View style={[styles.card, styles.tintedCard]}>
-          <Text style={styles.compareTitle}>Why this works</Text>
-          <Text style={styles.compareCopy}>
-            Tiny sets across the day build the habit faster than waiting for the perfect gym
-            window. Keep it playful, keep it fast, and let the app nag for you.
-          </Text>
-        </View>
-
-        <Pressable style={styles.primaryButtonWide} onPress={onSave} disabled={isSaving}>
-          <Text style={styles.primaryButtonText}>
-            {isSaving ? 'Saving...' : isOnboarding ? 'Start the app' : 'Save changes'}
-          </Text>
-        </Pressable>
+        {isOnboarding ? (
+          <Pressable style={styles.primaryButtonWide} onPress={onSave} disabled={isSaving}>
+            <Text style={styles.primaryButtonText}>
+              {isSaving ? 'Saving...' : 'Start the app'}
+            </Text>
+          </Pressable>
+        ) : (
+          <View style={styles.settingsSaveHint}>
+            <Text style={styles.compareCopy}>
+              Changes are saved automatically as you update settings.
+            </Text>
+          </View>
+        )}
         {!isOnboarding && onLogout ? (
           <View style={styles.card}>
             <Text style={styles.compareTitle}>Account</Text>
@@ -1860,6 +2178,36 @@ function AnimatedReveal({
   );
 }
 
+function BrandMark() {
+  return (
+    <View style={styles.brandMark}>
+      <Image source={require('./assets/brand-logo-ai.png')} style={styles.brandLogoImage} />
+    </View>
+  );
+}
+
+function BrandGallery({ compact = false }: { compact?: boolean }) {
+  return (
+    <View style={[styles.brandGallery, compact ? styles.brandGalleryCompact : null]}>
+      <View style={[styles.brandSticker, styles.brandStickerCoral, styles.brandStickerWithImage]}>
+        <Image source={require('./assets/brand-sticker-1.png')} style={styles.brandStickerImage} />
+        <Text style={styles.brandStickerTitle}>Consistency</Text>
+        <Text style={styles.brandStickerCopy}>Small reps. Daily wins.</Text>
+      </View>
+      <View style={[styles.brandSticker, styles.brandStickerOlive, styles.brandStickerWithImage]}>
+        <Image source={require('./assets/brand-sticker-2.png')} style={styles.brandStickerImage} />
+        <Text style={styles.brandStickerTitle}>Momentum</Text>
+        <Text style={styles.brandStickerCopy}>Streaks over intensity.</Text>
+      </View>
+      <View style={[styles.brandSticker, styles.brandStickerGold, styles.brandStickerWithImage]}>
+        <Image source={require('./assets/brand-sticker-3.png')} style={styles.brandStickerImage} />
+        <Text style={styles.brandStickerTitle}>Progress</Text>
+        <Text style={styles.brandStickerCopy}>Track what improved.</Text>
+      </View>
+    </View>
+  );
+}
+
 function SectionTitle({ title, subtitle }: { title: string; subtitle: string }) {
   return (
     <View style={styles.sectionHeader}>
@@ -2065,6 +2413,23 @@ function SmallStat({
   );
 }
 
+function MetricTile({
+  label,
+  value,
+  tone,
+}: {
+  label: string;
+  value: string;
+  tone: 'up' | 'down';
+}) {
+  return (
+    <View style={[styles.metricTile, tone === 'up' ? styles.metricTileUp : styles.metricTileDown]}>
+      <Text style={styles.metricTileLabel}>{label}</Text>
+      <Text style={styles.metricTileValue}>{value}</Text>
+    </View>
+  );
+}
+
 function ProgressCard({
   title,
   primaryLabel,
@@ -2202,7 +2567,10 @@ function BottomTabBar({
           onPress={() => onChange('settings')}
         />
       </View>
-      <Animated.View style={[styles.logFabWrap, { transform: [{ scale: logFabScale }] }]}>
+      <Animated.View
+        pointerEvents="box-none"
+        style={[styles.logFabWrap, { transform: [{ scale: logFabScale }] }]}
+      >
         <Pressable style={({ pressed }) => [styles.logFab, pressed ? styles.logFabPressed : null]} onPress={onLogPress}>
           <Text style={styles.logFabPlus}>+</Text>
           <Text style={styles.logFabLabel}>Log</Text>
@@ -2243,9 +2611,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 24,
   },
   scroll: {
-    paddingHorizontal: 18,
+    paddingHorizontal: 20,
     paddingTop: 14,
-    paddingBottom: 120,
+    paddingBottom: 156,
   },
   hero: {
     backgroundColor: COLORS.card,
@@ -2305,6 +2673,66 @@ const styles = StyleSheet.create({
     fontFamily: 'Georgia',
     fontSize: 16,
     lineHeight: 24,
+  },
+  brandMark: {
+    width: 134,
+    height: 60,
+    justifyContent: 'center',
+    marginVertical: 2,
+  },
+  brandLogoImage: {
+    width: 134,
+    height: 60,
+    resizeMode: 'contain',
+  },
+  brandGallery: {
+    flexDirection: 'row',
+    gap: 10,
+    marginBottom: 10,
+  },
+  brandGalleryCompact: {
+    marginBottom: 2,
+  },
+  brandSticker: {
+    flex: 1,
+    borderRadius: 16,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderWidth: 1,
+    gap: 4,
+  },
+  brandStickerWithImage: {
+    paddingTop: 8,
+  },
+  brandStickerImage: {
+    width: '100%',
+    height: 52,
+    resizeMode: 'contain',
+    marginBottom: 2,
+  },
+  brandStickerCoral: {
+    backgroundColor: '#ffe6dc',
+    borderColor: '#f2b39e',
+  },
+  brandStickerOlive: {
+    backgroundColor: '#eaf2dd',
+    borderColor: '#c8d4b3',
+  },
+  brandStickerGold: {
+    backgroundColor: '#fff2db',
+    borderColor: '#e9ce94',
+  },
+  brandStickerTitle: {
+    color: COLORS.ink,
+    fontFamily: 'Avenir Next',
+    fontWeight: '800',
+    fontSize: 12,
+  },
+  brandStickerCopy: {
+    color: COLORS.muted,
+    fontFamily: 'Avenir Next',
+    fontWeight: '600',
+    fontSize: 11,
   },
   pills: {
     flexDirection: 'row',
@@ -2398,8 +2826,8 @@ const styles = StyleSheet.create({
     fontSize: 13,
   },
   sectionHeader: {
-    marginTop: 26,
-    marginBottom: 12,
+    marginTop: 34,
+    marginBottom: 14,
     gap: 4,
   },
   sectionTitle: {
@@ -2420,7 +2848,7 @@ const styles = StyleSheet.create({
     padding: 18,
     borderWidth: 1,
     borderColor: COLORS.border,
-    gap: 16,
+    gap: 20,
     shadowColor: '#3b2918',
     shadowOpacity: 0.08,
     shadowRadius: 10,
@@ -2432,6 +2860,10 @@ const styles = StyleSheet.create({
   },
   tintedCard: {
     backgroundColor: '#fce2c4',
+  },
+  settingsSaveHint: {
+    marginTop: 8,
+    marginBottom: 4,
   },
   row: {
     flexDirection: 'row',
@@ -2720,7 +3152,13 @@ const styles = StyleSheet.create({
   grid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 12,
+    gap: 14,
+    marginBottom: 4,
+  },
+  gridTight: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
   },
   stat: {
     width: '48%',
@@ -2749,7 +3187,38 @@ const styles = StyleSheet.create({
     fontSize: 30,
   },
   stack: {
-    gap: 12,
+    gap: 18,
+  },
+  stackWide: {
+    gap: 24,
+  },
+  metricTile: {
+    width: '48%',
+    borderRadius: 14,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    gap: 3,
+  },
+  metricTileUp: {
+    backgroundColor: '#ecf8ef',
+    borderColor: '#bfe2c9',
+  },
+  metricTileDown: {
+    backgroundColor: '#fff2e9',
+    borderColor: '#efc7ab',
+  },
+  metricTileLabel: {
+    color: COLORS.muted,
+    fontFamily: 'Avenir Next',
+    fontWeight: '700',
+    fontSize: 11,
+  },
+  metricTileValue: {
+    color: COLORS.ink,
+    fontFamily: 'Avenir Next',
+    fontWeight: '800',
+    fontSize: 16,
   },
   progressBlock: {
     gap: 8,
@@ -2833,20 +3302,20 @@ const styles = StyleSheet.create({
     backgroundColor: '#fff7ec',
     borderTopWidth: 1,
     borderTopColor: COLORS.border,
-    paddingTop: 8,
-    paddingBottom: 10,
-    paddingHorizontal: 10,
+    paddingTop: 16,
+    paddingBottom: 14,
+    paddingHorizontal: 12,
     position: 'relative',
   },
   tabSide: {
-    flex: 1,
+    width: '40%',
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-around',
-    gap: 4,
+    justifyContent: 'space-between',
+    gap: 10,
   },
   tabItem: {
-    flex: 1,
+    minWidth: 64,
     alignItems: 'center',
     justifyContent: 'center',
     paddingVertical: 8,
@@ -2876,7 +3345,7 @@ const styles = StyleSheet.create({
     position: 'absolute',
     left: '50%',
     marginLeft: -36,
-    bottom: 8,
+    bottom: 26,
     zIndex: 9,
   },
   logFab: {

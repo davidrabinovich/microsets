@@ -69,5 +69,7 @@ export type DashboardStats = {
   totalByExercise: Record<string, number>;
   todayByExercise: Record<string, number>;
   weekByExercise: Record<string, number>;
+  dailyAverageByExercise: Record<string, number>;
+  weeklyAverageByExercise: Record<string, number>;
   comparisons: Comparison[];
 };

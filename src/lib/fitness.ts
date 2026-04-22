@@ -158,6 +158,8 @@ function buildComparisons(sessions: Session[], now: Date) {
       totalByExercise: {},
       todayByExercise: {},
       weekByExercise: {},
+      dailyAverageByExercise: {},
+      weeklyAverageByExercise: {},
     };
   }
 
@@ -200,6 +202,14 @@ function buildComparisons(sessions: Session[], now: Date) {
   const totalByExercise: Record<string, number> = {};
   const todayByExercise = dayExerciseTotals.get(currentDayKey) ?? {};
   const weekByExercise = weekExerciseTotals.get(currentWeekKey) ?? {};
+  const dailyAverageByExercise: Record<string, number> = {};
+  const weeklyAverageByExercise: Record<string, number> = {};
+  const exerciseKeys = Array.from(
+    new Set([
+      ...ALL_WORKOUTS_TABLE.map((workout) => workout.key),
+      ...sessions.flatMap((session) => Object.keys(session.counts)),
+    ])
+  );
 
   for (const session of sessions) {
     for (const [exerciseKey, rawCount] of Object.entries(session.counts)) {
@@ -210,6 +220,13 @@ function buildComparisons(sessions: Session[], now: Date) {
 
       totalByExercise[exerciseKey] = (totalByExercise[exerciseKey] ?? 0) + count;
     }
+  }
+
+  for (const exerciseKey of exerciseKeys) {
+    const dailySeries = dailyKeys.map((key) => dayExerciseTotals.get(key)?.[exerciseKey] ?? 0);
+    const weeklySeries = weeklyKeys.map((key) => weekExerciseTotals.get(key)?.[exerciseKey] ?? 0);
+    dailyAverageByExercise[exerciseKey] = average(dailySeries);
+    weeklyAverageByExercise[exerciseKey] = average(weeklySeries);
   }
 
   return {
@@ -231,6 +248,8 @@ function buildComparisons(sessions: Session[], now: Date) {
     totalByExercise,
     todayByExercise,
     weekByExercise,
+    dailyAverageByExercise,
+    weeklyAverageByExercise,
   };
 }
 
@@ -318,6 +337,8 @@ export function buildDashboardStats(sessions: Session[], now = new Date()): Dash
     totalByExercise: comparisonSummary.totalByExercise,
     todayByExercise: comparisonSummary.todayByExercise,
     weekByExercise: comparisonSummary.weekByExercise,
+    dailyAverageByExercise: comparisonSummary.dailyAverageByExercise,
+    weeklyAverageByExercise: comparisonSummary.weeklyAverageByExercise,
     comparisons: comparisonSummary.comparisons,
   };
 }
