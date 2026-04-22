@@ -47,7 +47,7 @@ export async function scheduleTestNotification(tone: ToneLevel, message?: string
   return Notifications.scheduleNotificationAsync({
     content: {
       title: 'Workout Reminder',
-      subtitle: 'Move Your Ass',
+      subtitle: 'QuickRep',
       body: message ?? pickMotivation(tone),
       data: {
         kind: 'test-reminder',
@@ -140,7 +140,7 @@ export async function syncReminderSchedule(profile: Profile) {
       await Notifications.scheduleNotificationAsync({
         content: {
           title: 'Workout Reminder',
-          subtitle: 'Move Your Ass',
+          subtitle: 'QuickRep',
           body: message,
           data: {
             kind: 'reminder',

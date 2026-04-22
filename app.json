@@ -1,13 +1,13 @@
 {
   "expo": {
-    "name": "Move Your Ass",
-    "slug": "move-your-ass",
+    "name": "QuickRep",
+    "slug": "quickrep",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
     "newArchEnabled": true,
-    "scheme": "moveyourass",
+    "scheme": "quickrep",
     "runtimeVersion": {
       "policy": "appVersion"
     },
@@ -18,7 +18,7 @@
     },
     "ios": {
       "supportsTablet": false,
-      "bundleIdentifier": "com.davidrabinovich.moveyourass",
+      "bundleIdentifier": "com.davidrabinovich.quickrep",
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false
       }

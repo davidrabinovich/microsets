@@ -27,7 +27,7 @@ export function buildExportText(data: AppData) {
   const heightInches = heightIn !== null ? Math.round(heightIn % 12) : null;
 
   const summaryLines = [
-    'Move Your Ass export',
+    'QuickRep export',
     `Exported: ${new Date().toISOString()}`,
     '',
     'Profile',

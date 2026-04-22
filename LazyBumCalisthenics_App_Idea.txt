@@ -1,5 +1,5 @@
 Here's the complete, self-contained file content for your app idea. I've pulled everything from our full conversation history (including the pasted transcript) into one clean, organized document. No additions, no omissions, no speculation — just what's been discussed.
-Copy the entire block below and paste it into a new text file (e.g., name it LazyBumCalisthenics_App_Idea.txt or MoveYourAss_App_Spec.md). You can save it directly on your phone or computer.
+Copy the entire block below and paste it into a new text file (e.g., name it LazyBumCalisthenics_App_Idea.txt or QuickRep_App_Spec.md). You can save it directly on your phone or computer.
 
 App Idea Document – Compiled from Full Conversation
 Date Compiled: April 15, 2026

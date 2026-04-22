@@ -91,7 +91,7 @@ const DEFAULT_PROFILE: Profile = {
 const LB_PER_KG = 2.2046226218;
 const KG_PER_LB = 0.45359237;
 const CM_PER_IN = 2.54;
-const REMINDER_PROMPT_KEY = 'move-your-ass/last-prompted-reminder-id/v1';
+const REMINDER_PROMPT_KEY = 'quickrep/last-prompted-reminder-id/v1';
 
 type AppTab = 'home' | 'stats' | 'history' | 'settings';
 
@@ -420,10 +420,23 @@ export default function App() {
         { text: 'Not now', style: 'cancel' },
         {
           text: 'Log session',
-          onPress: () => setIsLogSheetOpen(true),
+          onPress: () => openLogSheet(),
         },
       ]
     );
+  }
+
+  function openLogSheet() {
+    setIsLogSheetOpen(true);
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+  }
+
+  function changeTab(nextTab: AppTab) {
+    if (nextTab === activeTab) {
+      return;
+    }
+    setActiveTab(nextTab);
+    void Haptics.selectionAsync();
   }
 
   useEffect(() => {
@@ -856,7 +869,7 @@ export default function App() {
       <SafeAreaView style={styles.centered}>
         <StatusBar style="dark" />
         <BackgroundDecor />
-        <Text style={styles.brand}>Move Your Ass</Text>
+        <Text style={styles.brand}>QuickRep</Text>
         <Text style={styles.loadingCopy}>Loading your iPhone-first workout loop...</Text>
       </SafeAreaView>
     );
@@ -925,11 +938,11 @@ export default function App() {
             <View style={styles.heroRibbon} />
             <View style={styles.heroRow}>
               <Text style={styles.eyebrow}>Welcome back</Text>
-              <Pressable style={styles.softButton} onPress={() => setActiveTab('settings')}>
+              <Pressable style={styles.softButton} onPress={() => changeTab('settings')}>
                 <Text style={styles.softButtonText}>Settings</Text>
               </Pressable>
             </View>
-            <Text style={styles.brand}>Move Your Ass</Text>
+            <Text style={styles.brand}>QuickRep</Text>
             <BrandMark />
             <Text style={styles.heroCopy}>
               Keep the streak moving. Short sets, fast logging, zero friction.
@@ -939,10 +952,10 @@ export default function App() {
               <Pill label={`Window ${reminderWindowLabel}`} />
             </View>
             <View style={styles.row}>
-              <Pressable style={styles.primaryButton} onPress={() => setIsLogSheetOpen(true)}>
+              <Pressable style={styles.primaryButton} onPress={openLogSheet}>
                 <Text style={styles.primaryButtonText}>Log workout</Text>
               </Pressable>
-              <Pressable style={styles.softButton} onPress={() => setActiveTab('stats')}>
+              <Pressable style={styles.softButton} onPress={() => changeTab('stats')}>
                 <Text style={styles.softButtonText}>Open Stats</Text>
               </Pressable>
             </View>
@@ -974,10 +987,10 @@ export default function App() {
               {recentSessions.length} sessions, {recentReps} reps, {recentCalories.toFixed(1)} calories.
             </Text>
             <View style={styles.row}>
-              <Pressable style={styles.softButton} onPress={() => setActiveTab('history')}>
+              <Pressable style={styles.softButton} onPress={() => changeTab('history')}>
                 <Text style={styles.softButtonText}>Open history</Text>
               </Pressable>
-              <Pressable style={styles.softButton} onPress={() => setActiveTab('stats')}>
+              <Pressable style={styles.softButton} onPress={() => changeTab('stats')}>
                 <Text style={styles.softButtonText}>Deep stats</Text>
               </Pressable>
             </View>
@@ -1352,8 +1365,8 @@ export default function App() {
       </Modal>
       <BottomTabBar
         activeTab={activeTab}
-        onChange={setActiveTab}
-        onLogPress={() => setIsLogSheetOpen(true)}
+        onChange={changeTab}
+        onLogPress={openLogSheet}
         logFabScale={logFabScale}
       />
       <Modal visible={selectedSession !== null} transparent animationType="fade">
@@ -1438,7 +1451,7 @@ function SetupSheet({
               </Pressable>
             ) : null}
           </View>
-          <Text style={styles.brand}>Move Your Ass</Text>
+          <Text style={styles.brand}>QuickRep</Text>
           <Text style={styles.heroCopy}>
             Quick setups, local reminders, and tiny workout bursts you can actually keep
             doing.

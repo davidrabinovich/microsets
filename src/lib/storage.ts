@@ -2,7 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AppData, Profile, ReminderCount, ToneLevel } from '../types';
 import { DEFAULT_USER_WORKOUT_KEYS } from './workouts';
 
-const STORAGE_KEY = 'move-your-ass/app-data/v1';
+const STORAGE_KEY = 'quickrep/app-data/v1';
 
 const EMPTY_DATA: AppData = {
   profile: null,
