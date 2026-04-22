@@ -39,11 +39,9 @@
     },
     "extra": {
       "eas": {
-        "projectId": "5e16c1a5-0d76-4667-bf21-d285bb354aa4"
+        "projectId": "071909a9-7f87-49a0-8ec9-947ab8eec8b5"
       }
     },
-    "updates": {
-      "url": "https://u.expo.dev/5e16c1a5-0d76-4667-bf21-d285bb354aa4"
-    }
+    "owner": "davidrab"
   }
 }
