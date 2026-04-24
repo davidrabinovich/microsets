@@ -1,7 +1,7 @@
 import * as Notifications from 'expo-notifications';
 import { pickMotivation } from '../data/motivations';
 import { addDays, startOfDay } from './date';
-import { NotificationPermission, Profile, ToneLevel } from '../types';
+import { NotificationPermission, Profile } from '../types';
 
 const MAX_PENDING_NOTIFICATIONS = 56;
 export const REMINDER_NOTIFICATION_CATEGORY = 'quickrep-reminder-actions';
@@ -68,16 +68,16 @@ export async function requestNotificationPermission() {
   return normalizePermission(requested);
 }
 
-export function pickPreviewMessage(tone: ToneLevel, previous?: string) {
-  return pickMotivation(tone, previous);
+export function pickPreviewMessage(previous?: string, username?: string) {
+  return pickMotivation(previous, username);
 }
 
-export async function scheduleTestNotification(tone: ToneLevel, message?: string) {
+export async function scheduleTestNotification(message?: string, username?: string) {
   return Notifications.scheduleNotificationAsync({
     content: {
       title: 'Workout Reminder',
       subtitle: 'QuickRep',
-      body: `${message ?? pickMotivation(tone)}\n${REMINDER_ACTION_PROMPT}`,
+      body: `${message ?? pickMotivation(undefined, username)}\n${REMINDER_ACTION_PROMPT}`,
       categoryIdentifier: REMINDER_NOTIFICATION_CATEGORY,
       data: {
         kind: 'reminder',
@@ -165,7 +165,7 @@ export async function syncReminderSchedule(profile: Profile) {
         continue;
       }
 
-      const message = pickMotivation(profile.tone, previousMessage);
+      const message = pickMotivation(previousMessage, profile.username);
       previousMessage = message;
 
       await Notifications.scheduleNotificationAsync({

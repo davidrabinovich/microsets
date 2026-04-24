@@ -1,6 +1,11 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { AppData, Profile, ReminderCount, ToneLevel } from '../types';
-import { DEFAULT_USER_WORKOUT_KEYS } from './workouts';
+import { AppData, Profile, ReminderCount, ToneLevel, WorkoutGroup } from '../types';
+import {
+  createDefaultWorkoutGroup,
+  DEFAULT_USER_WORKOUT_KEYS,
+  DEFAULT_WORKOUT_GROUP_ID,
+  normalizeWorkoutKeys,
+} from './workouts';
 
 const STORAGE_KEY = 'quickrep/app-data/v1';
 
@@ -34,6 +39,37 @@ function normalizeReminderCount(raw: unknown): ReminderCount {
   return 3;
 }
 
+function normalizeWorkoutGroups(raw: unknown, legacyKeys: string[]): WorkoutGroup[] {
+  if (!Array.isArray(raw)) {
+    return [createDefaultWorkoutGroup(legacyKeys)];
+  }
+
+  const groups = raw
+    .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
+    .map((item, index) => {
+      const id =
+        typeof item.id === 'string' && item.id.trim().length > 0
+          ? item.id.trim()
+          : `workout-group-${index}`;
+      const name =
+        typeof item.name === 'string' && item.name.trim().length > 0
+          ? item.name.trim().slice(0, 32)
+          : `Workout group ${index + 1}`;
+      const exerciseKeys = Array.isArray(item.exerciseKeys)
+        ? normalizeWorkoutKeys(item.exerciseKeys.filter((key): key is string => typeof key === 'string'))
+        : [];
+
+      return {
+        id,
+        name,
+        exerciseKeys,
+      };
+    })
+    .filter((group) => group.exerciseKeys.length > 0);
+
+  return groups.length > 0 ? groups : [createDefaultWorkoutGroup(legacyKeys)];
+}
+
 function normalizeProfile(raw: unknown): Profile | null {
   if (!raw || typeof raw !== 'object') {
     return null;
@@ -47,12 +83,24 @@ function normalizeProfile(raw: unknown): Profile | null {
   const username =
     typeof source.username === 'string' && source.username.trim().length > 0
       ? source.username.trim().slice(0, 32)
-      : 'You';
+      : '';
   const trackedExerciseKeys = Array.isArray(source.trackedExerciseKeys)
-    ? source.trackedExerciseKeys.filter(
-        (item): item is string => typeof item === 'string' && item.length > 0
+    ? normalizeWorkoutKeys(
+        source.trackedExerciseKeys.filter(
+          (item): item is string => typeof item === 'string' && item.length > 0
+        )
       )
     : DEFAULT_USER_WORKOUT_KEYS;
+  const safeTrackedKeys =
+    trackedExerciseKeys.length > 0 ? trackedExerciseKeys : DEFAULT_USER_WORKOUT_KEYS;
+  const workoutGroups = normalizeWorkoutGroups(source.workoutGroups, safeTrackedKeys);
+  const requestedActiveGroupId =
+    typeof source.activeWorkoutGroupId === 'string' ? source.activeWorkoutGroupId : '';
+  const activeWorkoutGroupId = workoutGroups.some((group) => group.id === requestedActiveGroupId)
+    ? requestedActiveGroupId
+    : workoutGroups[0]?.id ?? DEFAULT_WORKOUT_GROUP_ID;
+  const activeWorkoutGroup =
+    workoutGroups.find((group) => group.id === activeWorkoutGroupId) ?? workoutGroups[0];
 
   const safeStartHour = Number.isFinite(reminderStartHour)
     ? clamp(Math.round(reminderStartHour), 5, 22)
@@ -72,7 +120,9 @@ function normalizeProfile(raw: unknown): Profile | null {
     reminderCount: normalizeReminderCount(source.reminderCount ?? source.reminderTimes),
     reminderStartHour: safeStartHour,
     reminderEndHour: adjustedEndHour,
-    trackedExerciseKeys: trackedExerciseKeys.length > 0 ? trackedExerciseKeys : DEFAULT_USER_WORKOUT_KEYS,
+    trackedExerciseKeys: activeWorkoutGroup?.exerciseKeys ?? safeTrackedKeys,
+    workoutGroups,
+    activeWorkoutGroupId,
     permissionStatus:
       source.permissionStatus === 'granted' ||
       source.permissionStatus === 'denied' ||

@@ -8,9 +8,17 @@ export type ExerciseCounts = Record<string, number>;
 export type WorkoutDefinition = {
   key: string;
   label: string;
+  category: string;
+  description: string;
   color: string;
   met: number;
   secondsPerRep: number;
+};
+
+export type WorkoutGroup = {
+  id: string;
+  name: string;
+  exerciseKeys: string[];
 };
 
 export type Profile = {
@@ -22,6 +30,8 @@ export type Profile = {
   reminderStartHour: number;
   reminderEndHour: number;
   trackedExerciseKeys: string[];
+  workoutGroups: WorkoutGroup[];
+  activeWorkoutGroupId: string;
   permissionStatus: NotificationPermission;
   updatedAt: string;
 };

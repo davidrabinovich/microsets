@@ -42,13 +42,24 @@ import {
   syncReminderSchedule,
 } from './src/lib/notifications';
 import { loadAppData, saveAppData } from './src/lib/storage';
-import { ALL_WORKOUTS_TABLE, DEFAULT_USER_WORKOUT_KEYS, workoutLabelFor } from './src/lib/workouts';
+import {
+  ALL_WORKOUTS_TABLE,
+  DEFAULT_USER_WORKOUT_KEYS,
+  WORKOUT_CATEGORIES,
+  createDefaultWorkoutGroup,
+  normalizeWorkoutKeys,
+  workoutCategoryFor,
+  workoutCategoryLabel,
+  workoutLabelFor,
+} from './src/lib/workouts';
 import {
   AppData,
   ExerciseCounts,
   Profile,
   ReminderCount,
   Session,
+  WorkoutDefinition,
+  WorkoutGroup,
 } from './src/types';
 
 Notifications.setNotificationHandler({
@@ -88,6 +99,8 @@ const DEFAULT_PROFILE: Profile = {
   reminderStartHour: 9,
   reminderEndHour: 21,
   trackedExerciseKeys: DEFAULT_USER_WORKOUT_KEYS,
+  workoutGroups: [createDefaultWorkoutGroup()],
+  activeWorkoutGroupId: 'default-workout-group',
   permissionStatus: 'undetermined',
   updatedAt: new Date().toISOString(),
 };
@@ -98,7 +111,7 @@ const CM_PER_IN = 2.54;
 const REMINDER_PROMPT_KEY = 'quickrep/last-prompted-reminder-id/v1';
 const CONTACT_EMAIL = 'rabinovich.david1@gmail.com';
 
-type AppTab = 'home' | 'stats' | 'history' | 'settings';
+type AppTab = 'home' | 'stats' | 'settings';
 
 function progressRatio(current: number, baseline: number) {
   const target = Math.max(current, baseline, 1);
@@ -115,13 +128,44 @@ type ProfileDraft = {
   reminderEndHour: number;
   tone: Profile['tone'];
   trackedExerciseKeys: string[];
+  workoutGroups: WorkoutGroup[];
+  activeWorkoutGroupId: string;
 };
+
+function ensureWorkoutGroups(profile: Profile | null) {
+  const legacyKeys =
+    profile?.trackedExerciseKeys && profile.trackedExerciseKeys.length > 0
+      ? normalizeWorkoutKeys(profile.trackedExerciseKeys)
+      : DEFAULT_USER_WORKOUT_KEYS;
+  const groups =
+    profile?.workoutGroups && profile.workoutGroups.length > 0
+      ? profile.workoutGroups
+          .map((group) => ({
+            ...group,
+            name: group.name.trim().slice(0, 32) || 'Workout group',
+            exerciseKeys: normalizeWorkoutKeys(group.exerciseKeys),
+          }))
+          .filter((group) => group.exerciseKeys.length > 0)
+      : [createDefaultWorkoutGroup(legacyKeys)];
+  const safeGroups = groups.length > 0 ? groups : [createDefaultWorkoutGroup(legacyKeys)];
+  const activeWorkoutGroupId =
+    profile?.activeWorkoutGroupId &&
+    safeGroups.some((group) => group.id === profile.activeWorkoutGroupId)
+      ? profile.activeWorkoutGroupId
+      : safeGroups[0].id;
+
+  return { workoutGroups: safeGroups, activeWorkoutGroupId };
+}
 
 function createDraft(profile: Profile | null): ProfileDraft {
   const source = profile ?? DEFAULT_PROFILE;
   const totalInches = Math.max(48, Math.min(90, source.heightCm / CM_PER_IN));
   const heightFeet = Math.floor(totalInches / 12);
   const heightInches = Math.round(totalInches % 12);
+  const groupState = ensureWorkoutGroups(profile);
+  const activeGroup =
+    groupState.workoutGroups.find((group) => group.id === groupState.activeWorkoutGroupId) ??
+    groupState.workoutGroups[0];
 
   return {
     username: source.username,
@@ -132,8 +176,9 @@ function createDraft(profile: Profile | null): ProfileDraft {
     reminderStartHour: source.reminderStartHour,
     reminderEndHour: source.reminderEndHour,
     tone: source.tone,
-    trackedExerciseKeys:
-      source.trackedExerciseKeys.length > 0 ? source.trackedExerciseKeys : DEFAULT_USER_WORKOUT_KEYS,
+    trackedExerciseKeys: activeGroup?.exerciseKeys ?? DEFAULT_USER_WORKOUT_KEYS,
+    workoutGroups: groupState.workoutGroups,
+    activeWorkoutGroupId: groupState.activeWorkoutGroupId,
   };
 }
 
@@ -152,6 +197,24 @@ function zeroCounts(): ExerciseCounts {
   return counts;
 }
 
+function workoutsByCategory(workouts: WorkoutDefinition[]) {
+  return WORKOUT_CATEGORIES.map((category) => ({
+    category,
+    workouts: workouts.filter((workout) => workout.category === category.key),
+  })).filter((group) => group.workouts.length > 0);
+}
+
+function sessionSummary(counts: ExerciseCounts) {
+  const rows = Object.entries(counts).filter(([, value]) => Number(value) > 0);
+  if (rows.length === 0) {
+    return 'No reps';
+  }
+
+  return rows
+    .map(([key, value]) => `${workoutCategoryFor(key)}: ${value} ${workoutLabelFor(key).toLowerCase()}`)
+    .join(' - ');
+}
+
 export default function App() {
   const [appData, setAppData] = useState<AppData>(EMPTY_APP_DATA);
   const [isBooting, setIsBooting] = useState(true);
@@ -166,6 +229,7 @@ export default function App() {
   const [isSavingProfile, setIsSavingProfile] = useState(false);
   const [isLoggingSession, setIsLoggingSession] = useState(false);
   const [isLogSheetOpen, setIsLogSheetOpen] = useState(false);
+  const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [selectedSession, setSelectedSession] = useState<Session | null>(null);
   const [isResettingData, setIsResettingData] = useState(false);
   const [isLogSuccessVisible, setIsLogSuccessVisible] = useState(false);
@@ -177,9 +241,14 @@ export default function App() {
   const latestWeight = currentWeightKg(profile, appData.weights);
   const stats = buildDashboardStats(appData.sessions);
   const notificationsOff = profile ? profile.permissionStatus !== 'granted' : false;
+  const profileGroupState = ensureWorkoutGroups(profile);
+  const activeWorkoutGroup =
+    profileGroupState.workoutGroups.find(
+      (group) => group.id === profileGroupState.activeWorkoutGroupId
+    ) ?? profileGroupState.workoutGroups[0];
   const trackedKeys =
-    profile?.trackedExerciseKeys && profile.trackedExerciseKeys.length > 0
-      ? profile.trackedExerciseKeys
+    activeWorkoutGroup?.exerciseKeys && activeWorkoutGroup.exerciseKeys.length > 0
+      ? activeWorkoutGroup.exerciseKeys
       : DEFAULT_USER_WORKOUT_KEYS;
   const trackedWorkouts = ALL_WORKOUTS_TABLE.filter((workout) =>
     trackedKeys.includes(workout.key)
@@ -729,23 +798,104 @@ export default function App() {
     }));
   }
 
-  function updateTone(tone: Profile['tone']) {
-    setProfileDraft((current) => ({
-      ...current,
-      tone,
-    }));
-  }
-
-  function toggleTrackedWorkout(key: string) {
+  function updateActiveWorkoutGroup(
+    updater: (group: WorkoutGroup, current: ProfileDraft) => WorkoutGroup
+  ) {
     setProfileDraft((current) => {
-      const isTracked = current.trackedExerciseKeys.includes(key);
-      const nextKeys = isTracked
-        ? current.trackedExerciseKeys.filter((trackedKey) => trackedKey !== key)
-        : [...current.trackedExerciseKeys, key];
+      const activeGroup =
+        current.workoutGroups.find((group) => group.id === current.activeWorkoutGroupId) ??
+        current.workoutGroups[0];
+
+      if (!activeGroup) {
+        return current;
+      }
+
+      const nextGroup = updater(activeGroup, current);
+      const nextGroups = current.workoutGroups.map((group) =>
+        group.id === activeGroup.id ? nextGroup : group
+      );
 
       return {
         ...current,
-        trackedExerciseKeys: nextKeys.length > 0 ? nextKeys : current.trackedExerciseKeys,
+        workoutGroups: nextGroups,
+        activeWorkoutGroupId: nextGroup.id,
+        trackedExerciseKeys: nextGroup.exerciseKeys,
+      };
+    });
+  }
+
+  function selectWorkoutGroup(groupId: string) {
+    setProfileDraft((current) => {
+      const nextGroup = current.workoutGroups.find((group) => group.id === groupId);
+      if (!nextGroup) {
+        return current;
+      }
+
+      return {
+        ...current,
+        activeWorkoutGroupId: nextGroup.id,
+        trackedExerciseKeys: nextGroup.exerciseKeys,
+      };
+    });
+  }
+
+  function createWorkoutGroup() {
+    setProfileDraft((current) => {
+      const activeGroup =
+        current.workoutGroups.find((group) => group.id === current.activeWorkoutGroupId) ??
+        current.workoutGroups[0];
+      const nextGroup = {
+        id: `workout-group-${Date.now()}`,
+        name: `Group ${current.workoutGroups.length + 1}`,
+        exerciseKeys: activeGroup?.exerciseKeys ?? DEFAULT_USER_WORKOUT_KEYS,
+      };
+
+      return {
+        ...current,
+        workoutGroups: [...current.workoutGroups, nextGroup],
+        activeWorkoutGroupId: nextGroup.id,
+        trackedExerciseKeys: nextGroup.exerciseKeys,
+      };
+    });
+  }
+
+  function renameActiveWorkoutGroup(name: string) {
+    updateActiveWorkoutGroup((group) => ({
+      ...group,
+      name: name.slice(0, 32),
+    }));
+  }
+
+  function deleteActiveWorkoutGroup() {
+    setProfileDraft((current) => {
+      if (current.workoutGroups.length <= 1) {
+        return current;
+      }
+
+      const remainingGroups = current.workoutGroups.filter(
+        (group) => group.id !== current.activeWorkoutGroupId
+      );
+      const nextGroup = remainingGroups[0];
+
+      return {
+        ...current,
+        workoutGroups: remainingGroups,
+        activeWorkoutGroupId: nextGroup.id,
+        trackedExerciseKeys: nextGroup.exerciseKeys,
+      };
+    });
+  }
+
+  function toggleTrackedWorkout(key: string) {
+    updateActiveWorkoutGroup((group) => {
+      const isTracked = group.exerciseKeys.includes(key);
+      const nextKeys = isTracked
+        ? group.exerciseKeys.filter((trackedKey) => trackedKey !== key)
+        : [...group.exerciseKeys, key];
+
+      return {
+        ...group,
+        exerciseKeys: nextKeys.length > 0 ? nextKeys : group.exerciseKeys,
       };
     });
   }
@@ -768,10 +918,26 @@ export default function App() {
     const startingWeightKg = startingWeightLbs * KG_PER_LB;
     const reminderStartHour = Math.round(profileDraft.reminderStartHour);
     const reminderEndHour = Math.round(profileDraft.reminderEndHour);
+    const cleanedGroups = profileDraft.workoutGroups
+      .map((group, index) => ({
+        id: group.id,
+        name: group.name.trim().slice(0, 32) || `Group ${index + 1}`,
+        exerciseKeys: normalizeWorkoutKeys(group.exerciseKeys),
+      }))
+      .filter((group) => group.exerciseKeys.length > 0);
+    const workoutGroups =
+      cleanedGroups.length > 0 ? cleanedGroups : [createDefaultWorkoutGroup(DEFAULT_USER_WORKOUT_KEYS)];
+    const activeWorkoutGroupId = workoutGroups.some(
+      (group) => group.id === profileDraft.activeWorkoutGroupId
+    )
+      ? profileDraft.activeWorkoutGroupId
+      : workoutGroups[0].id;
+    const activeGroup =
+      workoutGroups.find((group) => group.id === activeWorkoutGroupId) ?? workoutGroups[0];
 
-    if (username.length < 2 || username.length > 32) {
+    if (username.length === 1 || username.length > 32) {
       if (!silent) {
-        Alert.alert('Username needs a name', 'Use 2 to 32 characters for what QuickRep should call you.');
+        Alert.alert('Username needs a name', 'Leave it blank or use 2 to 32 characters for what QuickRep should call you.');
       }
       return null;
     }
@@ -823,7 +989,9 @@ export default function App() {
       reminderCount: profileDraft.reminderCount,
       reminderStartHour,
       reminderEndHour,
-      trackedExerciseKeys: profileDraft.trackedExerciseKeys,
+      trackedExerciseKeys: activeGroup.exerciseKeys,
+      workoutGroups,
+      activeWorkoutGroupId,
       permissionStatus: profile?.permissionStatus ?? 'undetermined',
       updatedAt: new Date().toISOString(),
     };
@@ -899,15 +1067,18 @@ export default function App() {
     setIsLoggingSession(true);
 
     try {
+      const loggedCounts = Object.fromEntries(
+        Object.entries(draftCounts).filter(([, value]) => Number(value) > 0)
+      );
       const calories = calculateCalories({
-        counts: draftCounts,
+        counts: loggedCounts,
         weightKg: latestWeight,
       });
 
       const session = {
         id: `session-${Date.now()}`,
         timestamp: new Date().toISOString(),
-        counts: draftCounts,
+        counts: loggedCounts,
         calories,
       };
 
@@ -963,7 +1134,9 @@ export default function App() {
       profile.reminderCount === nextProfile.reminderCount &&
       profile.reminderStartHour === nextProfile.reminderStartHour &&
       profile.reminderEndHour === nextProfile.reminderEndHour &&
-      profile.trackedExerciseKeys.join('|') === nextProfile.trackedExerciseKeys.join('|');
+      profile.trackedExerciseKeys.join('|') === nextProfile.trackedExerciseKeys.join('|') &&
+      profile.activeWorkoutGroupId === nextProfile.activeWorkoutGroupId &&
+      JSON.stringify(profile.workoutGroups) === JSON.stringify(nextProfile.workoutGroups);
 
     if (unchanged) {
       return;
@@ -1015,8 +1188,11 @@ export default function App() {
             isOnboarding
             onDraftChange={updateDraftValue}
             onReminderCountChange={updateReminderCount}
-            onToneChange={updateTone}
             onWorkoutToggle={toggleTrackedWorkout}
+            onWorkoutGroupCreate={createWorkoutGroup}
+            onWorkoutGroupSelect={selectWorkoutGroup}
+            onWorkoutGroupRename={renameActiveWorkoutGroup}
+            onWorkoutGroupDelete={deleteActiveWorkoutGroup}
             onSave={handleSaveProfile}
             onShowHowItWorks={() => setIsHowItWorksOpen(true)}
           />
@@ -1126,7 +1302,7 @@ export default function App() {
               {recentSessions.length} sessions, {recentReps} reps, {recentCalories.toFixed(1)} calories.
             </Text>
             <View style={styles.row}>
-              <Pressable style={styles.softButton} onPress={() => changeTab('history')}>
+              <Pressable style={styles.softButton} onPress={() => setIsHistoryOpen(true)}>
                 <Text style={styles.softButtonText}>Open history</Text>
               </Pressable>
               <Pressable style={styles.softButton} onPress={() => changeTab('stats')}>
@@ -1228,6 +1404,18 @@ export default function App() {
             <SmallStat label="7-day reps" value={`${recentReps}`} />
             <SmallStat label="7-day cal" value={`${recentCalories.toFixed(1)}`} />
           </View>
+          <View style={styles.card}>
+            <View style={styles.compareHeader}>
+              <Text style={styles.compareTitle}>History</Text>
+              <Text style={styles.calories}>{appData.sessions.length} logs</Text>
+            </View>
+            <Text style={styles.compareCopy}>
+              Review past sessions without crowding the stats dashboard.
+            </Text>
+            <Pressable style={styles.softButton} onPress={() => setIsHistoryOpen(true)}>
+              <Text style={styles.softButtonText}>View history</Text>
+            </Pressable>
+          </View>
           <SectionTitle
             title="Momentum"
             subtitle="Totals compared against your own running averages."
@@ -1310,15 +1498,6 @@ export default function App() {
                 </View>
               );
             })}
-          </View>
-          <View style={styles.card}>
-            <Text style={styles.compareTitle}>All workouts (catalog)</Text>
-            {ALL_WORKOUTS_TABLE.map((workout) => (
-              <View key={workout.key} style={styles.detailRow}>
-                <Text style={styles.mutedLabel}>{workout.label}</Text>
-                <Text style={styles.detailValue}>{stats.totalByExercise[workout.key] ?? 0}</Text>
-              </View>
-            ))}
           </View>
           <View style={styles.card}>
             <Text style={styles.compareTitle}>Your tracked workouts</Text>
@@ -1412,57 +1591,6 @@ export default function App() {
         </ScrollView>
         </Animated.View>
       ) : null}
-      {activeTab === 'history' ? (
-        <Animated.View
-          style={{
-            flex: 1,
-            opacity: contentOpacity,
-            transform: [{ translateY: contentTranslateY }],
-          }}
-        >
-          <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
-            <BrandGallery compact />
-            <SectionTitle title="History" subtitle="Your former logs, newest first." />
-            <View style={styles.grid}>
-              <SmallStat label="Sessions (7d)" value={`${recentSessions.length}`} accent />
-              <SmallStat label="Reps (7d)" value={`${recentReps}`} />
-              <SmallStat label="Calories (7d)" value={recentCalories.toFixed(1)} />
-              <SmallStat
-                label="Latest"
-                value={appData.sessions[0] ? formatSessionStamp(appData.sessions[0].timestamp).slice(0, 10) : '-'}
-              />
-            </View>
-            <View style={styles.stack}>
-              {appData.sessions.length === 0 ? (
-                <View style={styles.card}>
-                  <Text style={styles.compareCopy}>
-                    Your first logged set will show up here. Start small, then stack the streak.
-                  </Text>
-                </View>
-              ) : (
-                appData.sessions.slice(0, 24).map((session) => (
-                  <Pressable
-                    key={session.id}
-                    style={styles.card}
-                    onPress={() => setSelectedSession(session)}
-                  >
-                    <View style={styles.compareHeader}>
-                      <Text style={styles.compareTitle}>{formatSessionStamp(session.timestamp)}</Text>
-                      <Text style={styles.calories}>{session.calories.toFixed(1)} cal</Text>
-                    </View>
-                    <Text style={styles.compareCopy}>
-                      {Object.entries(session.counts)
-                        .map(([key, value]) => `${value} ${workoutLabelFor(key).toLowerCase()}`)
-                        .join(' - ')}
-                    </Text>
-                    <Text style={styles.tapHint}>Tap for details</Text>
-                  </Pressable>
-                ))
-              )}
-            </View>
-          </ScrollView>
-        </Animated.View>
-      ) : null}
       {activeTab === 'settings' ? (
         <Animated.View
           style={{
@@ -1476,8 +1604,11 @@ export default function App() {
           isSaving={isSavingProfile}
           onDraftChange={updateDraftValue}
           onReminderCountChange={updateReminderCount}
-          onToneChange={updateTone}
           onWorkoutToggle={toggleTrackedWorkout}
+          onWorkoutGroupCreate={createWorkoutGroup}
+          onWorkoutGroupSelect={selectWorkoutGroup}
+          onWorkoutGroupRename={renameActiveWorkoutGroup}
+          onWorkoutGroupDelete={deleteActiveWorkoutGroup}
           onSave={handleSaveProfile}
           notificationStatus={notificationsLabel}
           onEnableNotifications={handleEnableNotifications}
@@ -1515,6 +1646,15 @@ export default function App() {
         visible={isHowItWorksOpen}
         onClose={() => setIsHowItWorksOpen(false)}
       />
+      <HistoryModal
+        visible={isHistoryOpen}
+        sessions={appData.sessions}
+        recentSessions={recentSessions}
+        recentReps={recentReps}
+        recentCalories={recentCalories}
+        onClose={() => setIsHistoryOpen(false)}
+        onSelectSession={setSelectedSession}
+      />
       <Modal visible={selectedSession !== null} transparent animationType="fade">
         <View style={styles.overlay}>
           <View style={styles.detailSheet}>
@@ -1522,12 +1662,16 @@ export default function App() {
             <Text style={styles.detailStamp}>
               {selectedSession ? formatSessionStamp(selectedSession.timestamp) : ''}
             </Text>
-            {Object.entries(selectedSession?.counts ?? {}).map(([key, value]) => (
-              <View key={key} style={styles.detailRow}>
-                <Text style={styles.mutedLabel}>{workoutLabelFor(key)}</Text>
-                <Text style={styles.detailValue}>{value}</Text>
-              </View>
-            ))}
+            {Object.entries(selectedSession?.counts ?? {})
+              .filter(([, value]) => Number(value) > 0)
+              .map(([key, value]) => (
+                <View key={key} style={styles.detailRow}>
+                  <Text style={styles.mutedLabel}>
+                    {workoutCategoryFor(key)} - {workoutLabelFor(key)}
+                  </Text>
+                  <Text style={styles.detailValue}>{value}</Text>
+                </View>
+              ))}
             <View style={styles.detailRow}>
               <Text style={styles.mutedLabel}>Total reps</Text>
               <Text style={styles.detailValue}>
@@ -1690,14 +1834,90 @@ function HowItWorksModal({
   );
 }
 
+function HistoryModal({
+  visible,
+  sessions,
+  recentSessions,
+  recentReps,
+  recentCalories,
+  onClose,
+  onSelectSession,
+}: {
+  visible: boolean;
+  sessions: Session[];
+  recentSessions: Session[];
+  recentReps: number;
+  recentCalories: number;
+  onClose: () => void;
+  onSelectSession: (session: Session) => void;
+}) {
+  return (
+    <Modal visible={visible} animationType="slide">
+      <SafeAreaView style={styles.screen}>
+        <BackgroundDecor />
+        <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
+          <View style={styles.hero}>
+            <View style={styles.heroRow}>
+              <Text style={styles.eyebrow}>Stats archive</Text>
+              <Pressable style={styles.softButton} onPress={onClose}>
+                <Text style={styles.softButtonText}>Close</Text>
+              </Pressable>
+            </View>
+            <Text style={styles.brand}>History</Text>
+            <Text style={styles.heroCopy}>
+              Past logs stay tucked into stats, ready when you need the full record.
+            </Text>
+          </View>
+          <View style={styles.grid}>
+            <SmallStat label="Sessions (7d)" value={`${recentSessions.length}`} accent />
+            <SmallStat label="Reps (7d)" value={`${recentReps}`} />
+            <SmallStat label="Calories (7d)" value={recentCalories.toFixed(1)} />
+            <SmallStat
+              label="Latest"
+              value={sessions[0] ? formatSessionStamp(sessions[0].timestamp).slice(0, 10) : '-'}
+            />
+          </View>
+          <View style={styles.stack}>
+            {sessions.length === 0 ? (
+              <View style={styles.card}>
+                <Text style={styles.compareCopy}>
+                  Your first logged set will show up here. Start small, then stack the streak.
+                </Text>
+              </View>
+            ) : (
+              sessions.map((session) => (
+                <Pressable
+                  key={session.id}
+                  style={styles.card}
+                  onPress={() => onSelectSession(session)}
+                >
+                  <View style={styles.compareHeader}>
+                    <Text style={styles.compareTitle}>{formatSessionStamp(session.timestamp)}</Text>
+                    <Text style={styles.calories}>{session.calories.toFixed(1)} cal</Text>
+                  </View>
+                  <Text style={styles.compareCopy}>{sessionSummary(session.counts)}</Text>
+                  <Text style={styles.tapHint}>Tap for details</Text>
+                </Pressable>
+              ))
+            )}
+          </View>
+        </ScrollView>
+      </SafeAreaView>
+    </Modal>
+  );
+}
+
 type SetupSheetProps = {
   draft: ProfileDraft;
   isSaving: boolean;
   isOnboarding?: boolean;
   onDraftChange: <K extends keyof ProfileDraft>(key: K, value: ProfileDraft[K]) => void;
   onReminderCountChange: (nextCount: ReminderCount) => void;
-  onToneChange: (tone: Profile['tone']) => void;
   onWorkoutToggle: (key: string) => void;
+  onWorkoutGroupCreate: () => void;
+  onWorkoutGroupSelect: (groupId: string) => void;
+  onWorkoutGroupRename: (name: string) => void;
+  onWorkoutGroupDelete: () => void;
   onSave: () => void;
   onClose?: () => void;
   notificationStatus?: string;
@@ -1713,8 +1933,11 @@ function SetupSheet({
   isOnboarding = false,
   onDraftChange,
   onReminderCountChange,
-  onToneChange,
   onWorkoutToggle,
+  onWorkoutGroupCreate,
+  onWorkoutGroupSelect,
+  onWorkoutGroupRename,
+  onWorkoutGroupDelete,
   onSave,
   onClose,
   notificationStatus = 'Not set',
@@ -1723,6 +1946,10 @@ function SetupSheet({
   isResettingData = false,
   onShowHowItWorks,
 }: SetupSheetProps) {
+  const activeGroup =
+    draft.workoutGroups.find((group) => group.id === draft.activeWorkoutGroupId) ??
+    draft.workoutGroups[0];
+
   return (
     <KeyboardAvoidingView
       style={styles.flex}
@@ -1817,52 +2044,89 @@ function SetupSheet({
             Reminders randomize between your wake/sleep window and spread through the day.
           </Text>
 
-          <Text style={styles.fieldLabel}>Reminder style</Text>
-          <View style={styles.segmentedControl}>
-            {[
-              { value: 'mild' as const, label: 'Calm' },
-              { value: 'medium' as const, label: 'Sharp' },
-              { value: 'savage' as const, label: 'Witty' },
-            ].map((option) => (
+          <Text style={styles.fieldLabel}>Workout group</Text>
+          <View style={styles.groupTabs}>
+            {draft.workoutGroups.map((group) => (
               <Pressable
-                key={option.value}
+                key={group.id}
                 style={[
-                  styles.segmentButton,
-                  draft.tone === option.value ? styles.segmentButtonActive : null,
+                  styles.groupTab,
+                  group.id === draft.activeWorkoutGroupId ? styles.groupTabActive : null,
                 ]}
-                onPress={() => onToneChange(option.value)}
+                onPress={() => onWorkoutGroupSelect(group.id)}
               >
                 <Text
                   style={[
-                    styles.segmentButtonText,
-                    draft.tone === option.value ? styles.segmentButtonTextActive : null,
+                    styles.groupTabText,
+                    group.id === draft.activeWorkoutGroupId ? styles.groupTabTextActive : null,
                   ]}
                 >
-                  {option.label}
+                  {group.name}
                 </Text>
               </Pressable>
             ))}
           </View>
+          <View style={styles.row}>
+            <TextInput
+              value={activeGroup?.name ?? ''}
+              onChangeText={onWorkoutGroupRename}
+              autoCapitalize="words"
+              autoCorrect={false}
+              maxLength={32}
+              placeholder="Group name"
+              placeholderTextColor="#9d8f83"
+              style={[styles.input, styles.groupNameInput]}
+            />
+            <Pressable style={styles.softButton} onPress={onWorkoutGroupCreate}>
+              <Text style={styles.softButtonText}>New</Text>
+            </Pressable>
+            {!isOnboarding && draft.workoutGroups.length > 1 ? (
+              <Pressable style={styles.softButton} onPress={onWorkoutGroupDelete}>
+                <Text style={styles.softButtonText}>Delete</Text>
+              </Pressable>
+            ) : null}
+          </View>
 
-          <Text style={styles.fieldLabel}>Workouts to track</Text>
+          <Text style={styles.fieldLabel}>Select workouts</Text>
           <View style={styles.workoutPicker}>
-            {ALL_WORKOUTS_TABLE.map((workout) => {
-              const isSelected = draft.trackedExerciseKeys.includes(workout.key);
+            {WORKOUT_CATEGORIES.map((category) => {
+              const categoryWorkouts = ALL_WORKOUTS_TABLE.filter(
+                (workout) => workout.category === category.key
+              );
 
               return (
-                <Pressable
-                  key={workout.key}
-                  style={[
-                    styles.workoutChoice,
-                    isSelected ? styles.workoutChoiceSelected : null,
-                    { borderColor: isSelected ? workout.color : COLORS.border },
-                  ]}
-                  onPress={() => onWorkoutToggle(workout.key)}
-                >
-                  <View style={[styles.workoutDot, { backgroundColor: workout.color }]} />
-                  <Text style={styles.workoutChoiceText}>{workout.label}</Text>
-                  <Text style={styles.workoutChoiceState}>{isSelected ? 'On' : 'Off'}</Text>
-                </Pressable>
+                <View key={category.key} style={styles.workoutCategoryBlock}>
+                  <View style={styles.compareHeader}>
+                    <Text style={styles.workoutCategoryTitle}>{category.label}</Text>
+                    <Text style={styles.workoutChoiceState}>
+                      {categoryWorkouts.filter((workout) => draft.trackedExerciseKeys.includes(workout.key)).length}
+                      /{categoryWorkouts.length}
+                    </Text>
+                  </View>
+                  <Text style={styles.categoryDescription}>{category.description}</Text>
+                  {categoryWorkouts.map((workout) => {
+                    const isSelected = draft.trackedExerciseKeys.includes(workout.key);
+
+                    return (
+                      <Pressable
+                        key={workout.key}
+                        style={[
+                          styles.workoutChoice,
+                          isSelected ? styles.workoutChoiceSelected : null,
+                          { borderColor: isSelected ? workout.color : COLORS.border },
+                        ]}
+                        onPress={() => onWorkoutToggle(workout.key)}
+                      >
+                        <View style={[styles.workoutDot, { backgroundColor: workout.color }]} />
+                        <View style={styles.workoutChoiceBody}>
+                          <Text style={styles.workoutChoiceText}>{workout.label}</Text>
+                          <Text style={styles.workoutDescription}>{workout.description}</Text>
+                        </View>
+                        <Text style={styles.workoutChoiceState}>{isSelected ? 'On' : 'Off'}</Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
               );
             })}
           </View>
@@ -1950,7 +2214,7 @@ function LogSessionSheet({
   onCountChange: (key: string, value: number) => void;
   onSave: () => void;
   onClose?: () => void;
-  workouts: { key: string; label: string; color: string }[];
+  workouts: WorkoutDefinition[];
   showSuccess: boolean;
 }) {
   const successScale = useState(() => new Animated.Value(0.6))[0];
@@ -2001,14 +2265,20 @@ function LogSessionSheet({
         </View>
 
         <View style={styles.card}>
-          {workouts.map((workout) => (
-            <ExerciseRow
-              key={workout.key}
-              label={workout.label}
-              color={workout.color}
-              value={counts[workout.key] ?? 0}
-              onChange={(value) => onCountChange(workout.key, value)}
-            />
+          {workoutsByCategory(workouts).map((group) => (
+            <View key={group.category.key} style={styles.logCategoryBlock}>
+              <Text style={styles.workoutCategoryTitle}>{group.category.label}</Text>
+              {group.workouts.map((workout) => (
+                <ExerciseRow
+                  key={workout.key}
+                  category={workoutCategoryLabel(workout.category)}
+                  label={workout.label}
+                  color={workout.color}
+                  value={counts[workout.key] ?? 0}
+                  onChange={(value) => onCountChange(workout.key, value)}
+                />
+              ))}
+            </View>
           ))}
           <View style={styles.logSummary}>
             <View>
@@ -2237,11 +2507,13 @@ function HourDropdown({
 }
 
 function ExerciseRow({
+  category,
   label,
   color,
   value,
   onChange,
 }: {
+  category: string;
   label: string;
   color: string;
   value: number;
@@ -2270,7 +2542,10 @@ function ExerciseRow({
     <View style={styles.exercise}>
       <View style={styles.exerciseLabelWrap}>
         <View style={[styles.dot, { backgroundColor: color }]} />
-        <Text style={styles.exerciseLabel}>{label}</Text>
+        <View style={styles.exerciseTitleBlock}>
+          <Text style={styles.exerciseCategory}>{category}</Text>
+          <Text style={styles.exerciseLabel}>{label}</Text>
+        </View>
       </View>
       <View style={styles.exerciseControls}>
         <Pressable style={({ pressed }) => [styles.softButton, pressed ? styles.pressedControl : null]} onPress={() => onChange(value - 1)}>
@@ -2458,11 +2733,6 @@ function BottomTabBar({
         />
       </View>
       <View style={styles.tabSide}>
-        <TabItem
-          label="History"
-          active={activeTab === 'history'}
-          onPress={() => onChange('history')}
-        />
         <TabItem
           label="Settings"
           active={activeTab === 'settings'}
@@ -2834,6 +3104,7 @@ const styles = StyleSheet.create({
     fontFamily: 'Avenir Next',
     fontWeight: '700',
     fontSize: 13,
+    flexShrink: 1,
   },
   input: {
     backgroundColor: '#fffdfa',
@@ -2879,6 +3150,58 @@ const styles = StyleSheet.create({
   workoutPicker: {
     gap: 10,
   },
+  groupTabs: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginBottom: 12,
+  },
+  groupTab: {
+    backgroundColor: '#f2eadf',
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+  },
+  groupTabActive: {
+    backgroundColor: '#ffe1d6',
+    borderColor: COLORS.coral,
+  },
+  groupTabText: {
+    color: COLORS.muted,
+    fontFamily: 'Avenir Next',
+    fontWeight: '800',
+    fontSize: 12,
+  },
+  groupTabTextActive: {
+    color: COLORS.coral,
+  },
+  groupNameInput: {
+    flex: 1,
+    minWidth: 150,
+    marginBottom: 0,
+  },
+  workoutCategoryBlock: {
+    backgroundColor: '#fffdf8',
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    padding: 12,
+    gap: 10,
+  },
+  workoutCategoryTitle: {
+    color: COLORS.ink,
+    fontFamily: 'Avenir Next',
+    fontWeight: '800',
+    fontSize: 15,
+  },
+  categoryDescription: {
+    color: COLORS.muted,
+    fontFamily: 'Georgia',
+    fontSize: 13,
+    lineHeight: 18,
+  },
   workoutChoice: {
     backgroundColor: '#fffdfa',
     borderRadius: 16,
@@ -2897,12 +3220,21 @@ const styles = StyleSheet.create({
     height: 12,
     borderRadius: 6,
   },
-  workoutChoiceText: {
+  workoutChoiceBody: {
     flex: 1,
+    gap: 3,
+  },
+  workoutChoiceText: {
     color: COLORS.ink,
     fontFamily: 'Avenir Next',
     fontWeight: '800',
     fontSize: 14,
+  },
+  workoutDescription: {
+    color: COLORS.muted,
+    fontFamily: 'Georgia',
+    fontSize: 12,
+    lineHeight: 17,
   },
   workoutChoiceState: {
     color: COLORS.muted,
@@ -3068,10 +3400,25 @@ const styles = StyleSheet.create({
   exercise: {
     gap: 10,
   },
+  logCategoryBlock: {
+    gap: 16,
+  },
   exerciseLabelWrap: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
+  },
+  exerciseTitleBlock: {
+    flex: 1,
+    gap: 2,
+  },
+  exerciseCategory: {
+    color: COLORS.muted,
+    fontFamily: 'Avenir Next',
+    fontWeight: '800',
+    fontSize: 11,
+    textTransform: 'uppercase',
+    letterSpacing: 0.8,
   },
   dot: {
     width: 12,
@@ -3406,6 +3753,7 @@ const styles = StyleSheet.create({
     fontFamily: 'Avenir Next',
     fontWeight: '800',
     fontSize: 18,
+    textAlign: 'right',
   },
   loadingCopy: {
     marginTop: 10,
