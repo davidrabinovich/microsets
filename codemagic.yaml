@@ -29,7 +29,7 @@ workflows:
           pod install
       - name: Apply App Store signing profiles
         script: |
-          xcode-project use-profiles
+          xcode-project use-profiles --project "$CM_BUILD_DIR/ios/QuickRep.xcodeproj"
       - name: Increment build number from App Store Connect
         script: |
           cd "$CM_BUILD_DIR/ios"
