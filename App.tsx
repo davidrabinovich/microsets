@@ -2548,11 +2548,14 @@ function ExerciseRow({
         </View>
       </View>
       <View style={styles.exerciseControls}>
-        <Pressable style={({ pressed }) => [styles.softButton, pressed ? styles.pressedControl : null]} onPress={() => onChange(value - 1)}>
-          <Text style={styles.softButtonText}>-1</Text>
+        <Pressable style={({ pressed }) => [styles.repButton, pressed ? styles.pressedControl : null]} onPress={() => onChange(value - 10)}>
+          <Text style={styles.softButtonText}>-10</Text>
         </Pressable>
-        <Pressable style={({ pressed }) => [styles.softButton, pressed ? styles.pressedControl : null]} onPress={() => onChange(value - 5)}>
+        <Pressable style={({ pressed }) => [styles.repButton, pressed ? styles.pressedControl : null]} onPress={() => onChange(value - 5)}>
           <Text style={styles.softButtonText}>-5</Text>
+        </Pressable>
+        <Pressable style={({ pressed }) => [styles.repButton, pressed ? styles.pressedControl : null]} onPress={() => onChange(value - 1)}>
+          <Text style={styles.softButtonText}>-1</Text>
         </Pressable>
         <Animated.View style={{ flex: 1, transform: [{ scale: repPulse }] }}>
           <TextInput
@@ -2562,11 +2565,14 @@ function ExerciseRow({
             style={styles.repInput}
           />
         </Animated.View>
-        <Pressable style={({ pressed }) => [styles.softButton, pressed ? styles.pressedControl : null]} onPress={() => onChange(value + 5)}>
+        <Pressable style={({ pressed }) => [styles.repButton, pressed ? styles.pressedControl : null]} onPress={() => onChange(value + 1)}>
+          <Text style={styles.softButtonText}>+1</Text>
+        </Pressable>
+        <Pressable style={({ pressed }) => [styles.repButton, pressed ? styles.pressedControl : null]} onPress={() => onChange(value + 5)}>
           <Text style={styles.softButtonText}>+5</Text>
         </Pressable>
-        <Pressable style={({ pressed }) => [styles.softButton, pressed ? styles.pressedControl : null]} onPress={() => onChange(value + 1)}>
-          <Text style={styles.softButtonText}>+1</Text>
+        <Pressable style={({ pressed }) => [styles.repButton, pressed ? styles.pressedControl : null]} onPress={() => onChange(value + 10)}>
+          <Text style={styles.softButtonText}>+10</Text>
         </Pressable>
       </View>
     </View>
@@ -3254,6 +3260,16 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#e4d0b6',
   },
+  repButton: {
+    backgroundColor: '#efe4d4',
+    borderRadius: 14,
+    paddingHorizontal: 9,
+    paddingVertical: 12,
+    borderWidth: 1,
+    borderColor: '#e4d0b6',
+    minWidth: 42,
+    alignItems: 'center',
+  },
   pressedControl: {
     opacity: 0.66,
     transform: [{ scale: 0.98 }],
@@ -3434,10 +3450,11 @@ const styles = StyleSheet.create({
   exerciseControls: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
+    gap: 6,
   },
   repInput: {
     flex: 1,
+    minWidth: 50,
     backgroundColor: '#fffdfa',
     borderRadius: 16,
     borderWidth: 1,
