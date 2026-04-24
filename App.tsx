@@ -111,7 +111,7 @@ const CM_PER_IN = 2.54;
 const REMINDER_PROMPT_KEY = 'quickrep/last-prompted-reminder-id/v1';
 const CONTACT_EMAIL = 'rabinovich.david1@gmail.com';
 
-type AppTab = 'home' | 'stats' | 'settings';
+type AppTab = 'home' | 'stats' | 'workouts' | 'settings';
 
 function progressRatio(current: number, baseline: number) {
   const target = Math.max(current, baseline, 1);
@@ -1195,6 +1195,7 @@ export default function App() {
             onWorkoutGroupRename={renameActiveWorkoutGroup}
             onWorkoutGroupDelete={deleteActiveWorkoutGroup}
             onSave={handleSaveProfile}
+            showWorkoutManager
             onShowHowItWorks={() => setIsHowItWorksOpen(true)}
           />
         ) : (
@@ -1221,6 +1222,7 @@ export default function App() {
         ? 'Off'
         : 'Not set';
   const reminderWindowLabel = `${hourLabel(profile.reminderStartHour)} - ${hourLabel(profile.reminderEndHour)}`;
+  const displayName = profile.username.trim();
 
   return (
     <SafeAreaView style={styles.screen}>
@@ -1254,7 +1256,9 @@ export default function App() {
           <View style={[styles.hero, styles.heroPremium]}>
             <View style={styles.heroRibbon} />
             <View style={styles.heroRow}>
-              <Text style={styles.eyebrow}>Welcome back, {profile.username}</Text>
+              <Text style={styles.eyebrow}>
+                {displayName ? `Welcome back, ${displayName}` : 'Welcome back'}
+              </Text>
               <Pressable style={styles.softButton} onPress={() => changeTab('settings')}>
                 <Text style={styles.softButtonText}>Settings</Text>
               </Pressable>
@@ -1593,6 +1597,39 @@ export default function App() {
         </ScrollView>
         </Animated.View>
       ) : null}
+      {activeTab === 'workouts' ? (
+        <Animated.View
+          style={{
+            flex: 1,
+            opacity: contentOpacity,
+            transform: [{ translateY: contentTranslateY }],
+          }}
+        >
+          <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
+            <View style={styles.hero}>
+              <View style={styles.heroRow}>
+                <Text style={styles.eyebrow}>Workout groups</Text>
+                <Pressable style={styles.softButton} onPress={openLogSheet}>
+                  <Text style={styles.softButtonText}>Log</Text>
+                </Pressable>
+              </View>
+              <Text style={styles.brand}>Workouts</Text>
+              <Text style={styles.heroCopy}>
+                Build named groups and switch the log sheet instantly for the day you want.
+              </Text>
+            </View>
+            <WorkoutGroupManager
+              draft={profileDraft}
+              isOnboarding={false}
+              onWorkoutToggle={toggleTrackedWorkout}
+              onWorkoutGroupCreate={createWorkoutGroup}
+              onWorkoutGroupSelect={selectWorkoutGroup}
+              onWorkoutGroupRename={renameActiveWorkoutGroup}
+              onWorkoutGroupDelete={deleteActiveWorkoutGroup}
+            />
+          </ScrollView>
+        </Animated.View>
+      ) : null}
       {activeTab === 'settings' ? (
         <Animated.View
           style={{
@@ -1611,13 +1648,14 @@ export default function App() {
           onWorkoutGroupSelect={selectWorkoutGroup}
           onWorkoutGroupRename={renameActiveWorkoutGroup}
           onWorkoutGroupDelete={deleteActiveWorkoutGroup}
-          onSave={handleSaveProfile}
-          notificationStatus={notificationsLabel}
-          onEnableNotifications={handleEnableNotifications}
-          onResetData={handleResetAppData}
-          isResettingData={isResettingData}
-          onShowHowItWorks={() => setIsHowItWorksOpen(true)}
-        />
+            onSave={handleSaveProfile}
+            notificationStatus={notificationsLabel}
+            onEnableNotifications={handleEnableNotifications}
+            onResetData={handleResetAppData}
+            isResettingData={isResettingData}
+            showWorkoutManager={false}
+            onShowHowItWorks={() => setIsHowItWorksOpen(true)}
+          />
         </Animated.View>
       ) : null}
       <Modal visible={isLogSheetOpen} animationType="slide">
@@ -1630,6 +1668,7 @@ export default function App() {
             onCountChange={updateExercise}
             onSave={handleLogSession}
             workouts={trackedWorkouts}
+            workoutGroupName={activeWorkoutGroup?.name ?? 'Daily basics'}
             showSuccess={isLogSuccessVisible}
             onClose={() => {
               setIsLogSuccessVisible(false);
@@ -1926,6 +1965,7 @@ type SetupSheetProps = {
   onEnableNotifications?: () => void;
   onResetData?: () => void;
   isResettingData?: boolean;
+  showWorkoutManager?: boolean;
   onShowHowItWorks?: () => void;
 };
 
@@ -1946,12 +1986,9 @@ function SetupSheet({
   onEnableNotifications,
   onResetData,
   isResettingData = false,
+  showWorkoutManager = false,
   onShowHowItWorks,
 }: SetupSheetProps) {
-  const activeGroup =
-    draft.workoutGroups.find((group) => group.id === draft.activeWorkoutGroupId) ??
-    draft.workoutGroups[0];
-
   return (
     <KeyboardAvoidingView
       style={styles.flex}
@@ -2046,92 +2083,18 @@ function SetupSheet({
             Reminders randomize between your wake/sleep window and spread through the day.
           </Text>
 
-          <Text style={styles.fieldLabel}>Workout group</Text>
-          <View style={styles.groupTabs}>
-            {draft.workoutGroups.map((group) => (
-              <Pressable
-                key={group.id}
-                style={[
-                  styles.groupTab,
-                  group.id === draft.activeWorkoutGroupId ? styles.groupTabActive : null,
-                ]}
-                onPress={() => onWorkoutGroupSelect(group.id)}
-              >
-                <Text
-                  style={[
-                    styles.groupTabText,
-                    group.id === draft.activeWorkoutGroupId ? styles.groupTabTextActive : null,
-                  ]}
-                >
-                  {group.name}
-                </Text>
-              </Pressable>
-            ))}
-          </View>
-          <View style={styles.row}>
-            <TextInput
-              value={activeGroup?.name ?? ''}
-              onChangeText={onWorkoutGroupRename}
-              autoCapitalize="words"
-              autoCorrect={false}
-              maxLength={32}
-              placeholder="Group name"
-              placeholderTextColor="#9d8f83"
-              style={[styles.input, styles.groupNameInput]}
+          {showWorkoutManager ? (
+            <WorkoutGroupManager
+              draft={draft}
+              isOnboarding={isOnboarding}
+              onWorkoutToggle={onWorkoutToggle}
+              onWorkoutGroupCreate={onWorkoutGroupCreate}
+              onWorkoutGroupSelect={onWorkoutGroupSelect}
+              onWorkoutGroupRename={onWorkoutGroupRename}
+              onWorkoutGroupDelete={onWorkoutGroupDelete}
+              embedded
             />
-            <Pressable style={styles.softButton} onPress={onWorkoutGroupCreate}>
-              <Text style={styles.softButtonText}>New</Text>
-            </Pressable>
-            {!isOnboarding && draft.workoutGroups.length > 1 ? (
-              <Pressable style={styles.softButton} onPress={onWorkoutGroupDelete}>
-                <Text style={styles.softButtonText}>Delete</Text>
-              </Pressable>
-            ) : null}
-          </View>
-
-          <Text style={styles.fieldLabel}>Select workouts</Text>
-          <View style={styles.workoutPicker}>
-            {WORKOUT_CATEGORIES.map((category) => {
-              const categoryWorkouts = ALL_WORKOUTS_TABLE.filter(
-                (workout) => workout.category === category.key
-              );
-
-              return (
-                <View key={category.key} style={styles.workoutCategoryBlock}>
-                  <View style={styles.compareHeader}>
-                    <Text style={styles.workoutCategoryTitle}>{category.label}</Text>
-                    <Text style={styles.workoutChoiceState}>
-                      {categoryWorkouts.filter((workout) => draft.trackedExerciseKeys.includes(workout.key)).length}
-                      /{categoryWorkouts.length}
-                    </Text>
-                  </View>
-                  <Text style={styles.categoryDescription}>{category.description}</Text>
-                  {categoryWorkouts.map((workout) => {
-                    const isSelected = draft.trackedExerciseKeys.includes(workout.key);
-
-                    return (
-                      <Pressable
-                        key={workout.key}
-                        style={[
-                          styles.workoutChoice,
-                          isSelected ? styles.workoutChoiceSelected : null,
-                          { borderColor: isSelected ? workout.color : COLORS.border },
-                        ]}
-                        onPress={() => onWorkoutToggle(workout.key)}
-                      >
-                        <View style={[styles.workoutDot, { backgroundColor: workout.color }]} />
-                        <View style={styles.workoutChoiceBody}>
-                          <Text style={styles.workoutChoiceText}>{workout.label}</Text>
-                          <Text style={styles.workoutDescription}>{workout.description}</Text>
-                        </View>
-                        <Text style={styles.workoutChoiceState}>{isSelected ? 'On' : 'Off'}</Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-              );
-            })}
-          </View>
+          ) : null}
         </View>
         {!isOnboarding ? (
           <View style={styles.card}>
@@ -2200,6 +2163,121 @@ function SetupSheet({
   );
 }
 
+function WorkoutGroupManager({
+  draft,
+  isOnboarding,
+  embedded = false,
+  onWorkoutToggle,
+  onWorkoutGroupCreate,
+  onWorkoutGroupSelect,
+  onWorkoutGroupRename,
+  onWorkoutGroupDelete,
+}: {
+  draft: ProfileDraft;
+  isOnboarding: boolean;
+  embedded?: boolean;
+  onWorkoutToggle: (key: string) => void;
+  onWorkoutGroupCreate: () => void;
+  onWorkoutGroupSelect: (groupId: string) => void;
+  onWorkoutGroupRename: (name: string) => void;
+  onWorkoutGroupDelete: () => void;
+}) {
+  const activeGroup =
+    draft.workoutGroups.find((group) => group.id === draft.activeWorkoutGroupId) ??
+    draft.workoutGroups[0];
+
+  return (
+    <View style={embedded ? styles.embeddedWorkoutManager : styles.card}>
+      <Text style={styles.fieldLabel}>Workout group</Text>
+      <View style={styles.groupTabs}>
+        {draft.workoutGroups.map((group) => (
+          <Pressable
+            key={group.id}
+            style={[
+              styles.groupTab,
+              group.id === draft.activeWorkoutGroupId ? styles.groupTabActive : null,
+            ]}
+            onPress={() => onWorkoutGroupSelect(group.id)}
+          >
+            <Text
+              style={[
+                styles.groupTabText,
+                group.id === draft.activeWorkoutGroupId ? styles.groupTabTextActive : null,
+              ]}
+            >
+              {group.name}
+            </Text>
+          </Pressable>
+        ))}
+      </View>
+      <View style={styles.row}>
+        <TextInput
+          value={activeGroup?.name ?? ''}
+          onChangeText={onWorkoutGroupRename}
+          autoCapitalize="words"
+          autoCorrect={false}
+          maxLength={32}
+          placeholder="Group name"
+          placeholderTextColor="#9d8f83"
+          style={[styles.input, styles.groupNameInput]}
+        />
+        <Pressable style={styles.softButton} onPress={onWorkoutGroupCreate}>
+          <Text style={styles.softButtonText}>New</Text>
+        </Pressable>
+        {!isOnboarding && draft.workoutGroups.length > 1 ? (
+          <Pressable style={styles.softButton} onPress={onWorkoutGroupDelete}>
+            <Text style={styles.softButtonText}>Delete</Text>
+          </Pressable>
+        ) : null}
+      </View>
+
+      <Text style={styles.fieldLabel}>Select workouts</Text>
+      <View style={styles.workoutPicker}>
+        {WORKOUT_CATEGORIES.map((category) => {
+          const categoryWorkouts = ALL_WORKOUTS_TABLE.filter(
+            (workout) => workout.category === category.key
+          );
+
+          return (
+            <View key={category.key} style={styles.workoutCategoryBlock}>
+              <View style={styles.compareHeader}>
+                <Text style={styles.workoutCategoryTitle}>{category.label}</Text>
+                <Text style={styles.workoutChoiceState}>
+                  {categoryWorkouts.filter((workout) => draft.trackedExerciseKeys.includes(workout.key)).length}
+                  /{categoryWorkouts.length}
+                </Text>
+              </View>
+              <Text style={styles.categoryDescription}>{category.description}</Text>
+              {categoryWorkouts.map((workout) => {
+                const isSelected = draft.trackedExerciseKeys.includes(workout.key);
+
+                return (
+                  <Pressable
+                    key={workout.key}
+                    style={[
+                      styles.workoutChoice,
+                      isSelected ? styles.workoutChoiceSelected : null,
+                      { borderColor: isSelected ? workout.color : COLORS.border },
+                    ]}
+                    onPress={() => onWorkoutToggle(workout.key)}
+                  >
+                    <View style={[styles.workoutDot, { backgroundColor: workout.color }]} />
+                    <View style={styles.workoutChoiceBody}>
+                      <Text style={styles.workoutChoiceText}>{workout.label}</Text>
+                      <Text style={styles.workoutDescription}>{workout.description}</Text>
+                    </View>
+                    <Text style={styles.workoutChoiceState}>{isSelected ? 'On' : 'Off'}</Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          );
+        })}
+      </View>
+    </View>
+  );
+}
+
 function LogSessionSheet({
   counts,
   calories,
@@ -2208,6 +2286,7 @@ function LogSessionSheet({
   onSave,
   onClose,
   workouts,
+  workoutGroupName,
   showSuccess,
 }: {
   counts: ExerciseCounts;
@@ -2217,6 +2296,7 @@ function LogSessionSheet({
   onSave: () => void;
   onClose?: () => void;
   workouts: WorkoutDefinition[];
+  workoutGroupName: string;
   showSuccess: boolean;
 }) {
   const successScale = useState(() => new Animated.Value(0.6))[0];
@@ -2261,6 +2341,7 @@ function LogSessionSheet({
             ) : null}
           </View>
           <Text style={styles.brand}>Log Session</Text>
+          <Text style={styles.activeWorkoutGroupName}>{workoutGroupName}</Text>
           <Text style={styles.heroCopy}>
             Quick reps only. Tap increments or type manually, then save.
           </Text>
@@ -2550,9 +2631,6 @@ function ExerciseRow({
         </View>
       </View>
       <View style={styles.exerciseControls}>
-        <Pressable style={({ pressed }) => [styles.repButton, pressed ? styles.pressedControl : null]} onPress={() => onChange(value - 10)}>
-          <Text style={styles.softButtonText}>-10</Text>
-        </Pressable>
         <Pressable style={({ pressed }) => [styles.repButton, pressed ? styles.pressedControl : null]} onPress={() => onChange(value - 5)}>
           <Text style={styles.softButtonText}>-5</Text>
         </Pressable>
@@ -2572,9 +2650,6 @@ function ExerciseRow({
         </Pressable>
         <Pressable style={({ pressed }) => [styles.repButton, pressed ? styles.pressedControl : null]} onPress={() => onChange(value + 5)}>
           <Text style={styles.softButtonText}>+5</Text>
-        </Pressable>
-        <Pressable style={({ pressed }) => [styles.repButton, pressed ? styles.pressedControl : null]} onPress={() => onChange(value + 10)}>
-          <Text style={styles.softButtonText}>+10</Text>
         </Pressable>
       </View>
     </View>
@@ -2741,6 +2816,11 @@ function BottomTabBar({
         />
       </View>
       <View style={styles.tabSide}>
+        <TabItem
+          label="Workouts"
+          active={activeTab === 'workouts'}
+          onPress={() => onChange('workouts')}
+        />
         <TabItem
           label="Settings"
           active={activeTab === 'settings'}
@@ -3158,6 +3238,9 @@ const styles = StyleSheet.create({
   workoutPicker: {
     gap: 10,
   },
+  embeddedWorkoutManager: {
+    gap: 10,
+  },
   groupTabs: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -3249,6 +3332,17 @@ const styles = StyleSheet.create({
     fontFamily: 'Avenir Next',
     fontWeight: '800',
     fontSize: 12,
+  },
+  activeWorkoutGroupName: {
+    alignSelf: 'flex-start',
+    backgroundColor: '#ffe1d6',
+    borderRadius: 999,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    color: COLORS.coral,
+    fontFamily: 'Avenir Next',
+    fontWeight: '800',
+    fontSize: 13,
   },
   inlineInput: {
     flex: 1,
