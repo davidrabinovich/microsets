@@ -44,6 +44,10 @@ function normalizeProfile(raw: unknown): Profile | null {
   const startingWeightKg = Number(source.startingWeightKg);
   const reminderStartHour = Number(source.reminderStartHour);
   const reminderEndHour = Number(source.reminderEndHour);
+  const username =
+    typeof source.username === 'string' && source.username.trim().length > 0
+      ? source.username.trim().slice(0, 32)
+      : 'You';
   const trackedExerciseKeys = Array.isArray(source.trackedExerciseKeys)
     ? source.trackedExerciseKeys.filter(
         (item): item is string => typeof item === 'string' && item.length > 0
@@ -59,6 +63,7 @@ function normalizeProfile(raw: unknown): Profile | null {
   const adjustedEndHour = safeEndHour <= safeStartHour ? Math.min(23, safeStartHour + 1) : safeEndHour;
 
   return {
+    username,
     heightCm: Number.isFinite(heightCm) ? clamp(heightCm, 120, 230) : 178,
     startingWeightKg: Number.isFinite(startingWeightKg)
       ? clamp(startingWeightKg, 35, 250)

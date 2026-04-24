@@ -35,6 +35,9 @@ import {
 } from './src/lib/fitness';
 import {
   getNotificationPermission,
+  registerReminderNotificationCategory,
+  REMINDER_DISMISS_ACTION,
+  REMINDER_LOG_ACTION,
   requestNotificationPermission,
   syncReminderSchedule,
 } from './src/lib/notifications';
@@ -77,6 +80,7 @@ const EMPTY_APP_DATA: AppData = {
 };
 
 const DEFAULT_PROFILE: Profile = {
+  username: '',
   heightCm: 178,
   startingWeightKg: 82,
   tone: 'savage',
@@ -92,6 +96,7 @@ const LB_PER_KG = 2.2046226218;
 const KG_PER_LB = 0.45359237;
 const CM_PER_IN = 2.54;
 const REMINDER_PROMPT_KEY = 'quickrep/last-prompted-reminder-id/v1';
+const CONTACT_EMAIL = 'rabinovich.david1@gmail.com';
 
 type AppTab = 'home' | 'stats' | 'history' | 'settings';
 
@@ -101,12 +106,15 @@ function progressRatio(current: number, baseline: number) {
 }
 
 type ProfileDraft = {
+  username: string;
   heightFeet: string;
   heightInches: string;
   weightLbs: string;
   reminderCount: ReminderCount;
   reminderStartHour: number;
   reminderEndHour: number;
+  tone: Profile['tone'];
+  trackedExerciseKeys: string[];
 };
 
 function createDraft(profile: Profile | null): ProfileDraft {
@@ -116,12 +124,16 @@ function createDraft(profile: Profile | null): ProfileDraft {
   const heightInches = Math.round(totalInches % 12);
 
   return {
+    username: source.username,
     heightFeet: String(heightFeet),
     heightInches: String(heightInches),
     weightLbs: (source.startingWeightKg * LB_PER_KG).toFixed(1),
     reminderCount: source.reminderCount,
     reminderStartHour: source.reminderStartHour,
     reminderEndHour: source.reminderEndHour,
+    tone: source.tone,
+    trackedExerciseKeys:
+      source.trackedExerciseKeys.length > 0 ? source.trackedExerciseKeys : DEFAULT_USER_WORKOUT_KEYS,
   };
 }
 
@@ -149,6 +161,8 @@ export default function App() {
   const [statusMessage, setStatusMessage] = useState('');
   const [pendingReminderId, setPendingReminderId] = useState<string | null>(null);
   const [lastPromptedReminderId, setLastPromptedReminderId] = useState('');
+  const [hasViewedIntro, setHasViewedIntro] = useState(false);
+  const [isHowItWorksOpen, setIsHowItWorksOpen] = useState(false);
   const [isSavingProfile, setIsSavingProfile] = useState(false);
   const [isLoggingSession, setIsLoggingSession] = useState(false);
   const [isLogSheetOpen, setIsLogSheetOpen] = useState(false);
@@ -172,6 +186,7 @@ export default function App() {
   );
   const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hasInitializedAutoSaveRef = useRef(false);
+  const isPromptingReminderRef = useRef(false);
   const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
   const recentSessions = appData.sessions.filter(
     (session) => new Date(session.timestamp).getTime() >= sevenDaysAgo
@@ -372,58 +387,132 @@ export default function App() {
     return request.identifier ?? null;
   }
 
-  async function maybePromptLogSession(activeProfile: Profile | null = profile) {
-    if (!activeProfile) {
-      return;
-    }
+  async function dismissPresentedReminderNotifications(
+    presentedNotifications?: Notifications.Notification[]
+  ) {
+    const notifications =
+      presentedNotifications ?? (await Notifications.getPresentedNotificationsAsync());
+    const reminderNotificationIds = notifications
+      .filter(isReminderNotification)
+      .map((notification) => notification.request.identifier)
+      .filter((identifier): identifier is string => Boolean(identifier));
 
-    const effectiveLastPromptedId =
-      lastPromptedReminderId || (await AsyncStorage.getItem(REMINDER_PROMPT_KEY)) || '';
-    let reminderId = pendingReminderId;
+    await Promise.all(
+      reminderNotificationIds.map((identifier) =>
+        Notifications.dismissNotificationAsync(identifier)
+      )
+    );
+  }
 
-    if (!reminderId) {
-      const lastResponse = await Notifications.getLastNotificationResponseAsync();
-      if (isReminderNotification(lastResponse)) {
-        reminderId = reminderNotificationId(lastResponse);
-      }
-    }
+  async function consumeReminderNotification(
+    notification: Notifications.Notification | Notifications.NotificationResponse,
+    presentedNotifications?: Notifications.Notification[]
+  ) {
+    await consumeReminderNotificationId(reminderNotificationId(notification), presentedNotifications);
+  }
 
-    if (!reminderId) {
-      const presented = await Notifications.getPresentedNotificationsAsync();
-      for (let index = presented.length - 1; index >= 0; index -= 1) {
-        const notification = presented[index];
-
-        if (!isReminderNotification(notification)) {
-          continue;
-        }
-
-        const candidate = reminderNotificationId(notification);
-        if (candidate && candidate !== effectiveLastPromptedId) {
-          reminderId = candidate;
-          break;
-        }
-      }
-    }
-
-    if (!reminderId || reminderId === effectiveLastPromptedId) {
-      return;
-    }
-
+  async function consumeReminderNotificationId(
+    reminderId: string | null,
+    presentedNotifications?: Notifications.Notification[]
+  ) {
+    await dismissPresentedReminderNotifications(presentedNotifications);
     setPendingReminderId(null);
+    await Notifications.clearLastNotificationResponseAsync();
+
+    if (!reminderId) {
+      return;
+    }
+
     setLastPromptedReminderId(reminderId);
     await AsyncStorage.setItem(REMINDER_PROMPT_KEY, reminderId);
-    await Notifications.clearLastNotificationResponseAsync();
-    Alert.alert(
-      'Reminder check-in',
-      'You just got a workout reminder. Want to log a quick session now?',
-      [
-        { text: 'Not now', style: 'cancel' },
-        {
-          text: 'Log session',
-          onPress: () => openLogSheet(),
-        },
-      ]
-    );
+  }
+
+  async function handleReminderNotificationResponse(
+    response: Notifications.NotificationResponse | null | undefined,
+    activeProfile: Profile | null = profile
+  ) {
+    if (!response || !isReminderNotification(response)) {
+      return false;
+    }
+
+    if (response.actionIdentifier === REMINDER_LOG_ACTION) {
+      await consumeReminderNotification(response);
+
+      if (activeProfile) {
+        openLogSheet();
+      }
+
+      return true;
+    }
+
+    if (response.actionIdentifier === REMINDER_DISMISS_ACTION) {
+      await consumeReminderNotification(response);
+      return true;
+    }
+
+    return false;
+  }
+
+  async function maybePromptLogSession(activeProfile: Profile | null = profile) {
+    if (!activeProfile || isPromptingReminderRef.current) {
+      return;
+    }
+
+    isPromptingReminderRef.current = true;
+
+    try {
+      const effectiveLastPromptedId =
+        lastPromptedReminderId || (await AsyncStorage.getItem(REMINDER_PROMPT_KEY)) || '';
+      let reminderId = pendingReminderId;
+      let presentedReminderNotifications: Notifications.Notification[] | undefined;
+
+      if (!reminderId) {
+        const lastResponse = await Notifications.getLastNotificationResponseAsync();
+        if (await handleReminderNotificationResponse(lastResponse, activeProfile)) {
+          return;
+        }
+
+        if (isReminderNotification(lastResponse)) {
+          reminderId = reminderNotificationId(lastResponse);
+        }
+      }
+
+      if (!reminderId) {
+        presentedReminderNotifications = await Notifications.getPresentedNotificationsAsync();
+        for (let index = presentedReminderNotifications.length - 1; index >= 0; index -= 1) {
+          const notification = presentedReminderNotifications[index];
+
+          if (!isReminderNotification(notification)) {
+            continue;
+          }
+
+          const candidate = reminderNotificationId(notification);
+          if (candidate && candidate !== effectiveLastPromptedId) {
+            reminderId = candidate;
+            break;
+          }
+        }
+      }
+
+      if (!reminderId || reminderId === effectiveLastPromptedId) {
+        return;
+      }
+
+      await consumeReminderNotificationId(reminderId, presentedReminderNotifications);
+      Alert.alert(
+        'Reminder check-in',
+        'You just got a workout reminder. Want to log a quick session now?',
+        [
+          { text: 'Not now', style: 'cancel' },
+          {
+            text: 'Log session',
+            onPress: () => openLogSheet(),
+          },
+        ]
+      );
+    } finally {
+      isPromptingReminderRef.current = false;
+    }
   }
 
   function openLogSheet() {
@@ -440,7 +529,10 @@ export default function App() {
   }
 
   useEffect(() => {
-    void hydrate();
+    void (async () => {
+      await registerReminderNotificationCategory();
+      await hydrate();
+    })();
   }, []);
 
   useEffect(() => {
@@ -452,7 +544,13 @@ export default function App() {
     const responseSubscription =
       Notifications.addNotificationResponseReceivedListener((response) => {
         if (isReminderNotification(response)) {
-          setPendingReminderId(reminderNotificationId(response));
+          void (async () => {
+            const handled = await handleReminderNotificationResponse(response, appData.profile);
+
+            if (!handled) {
+              setPendingReminderId(reminderNotificationId(response));
+            }
+          })();
         }
       });
     const appStateSubscription = AppState.addEventListener('change', (state) => {
@@ -631,6 +729,27 @@ export default function App() {
     }));
   }
 
+  function updateTone(tone: Profile['tone']) {
+    setProfileDraft((current) => ({
+      ...current,
+      tone,
+    }));
+  }
+
+  function toggleTrackedWorkout(key: string) {
+    setProfileDraft((current) => {
+      const isTracked = current.trackedExerciseKeys.includes(key);
+      const nextKeys = isTracked
+        ? current.trackedExerciseKeys.filter((trackedKey) => trackedKey !== key)
+        : [...current.trackedExerciseKeys, key];
+
+      return {
+        ...current,
+        trackedExerciseKeys: nextKeys.length > 0 ? nextKeys : current.trackedExerciseKeys,
+      };
+    });
+  }
+
   function updateExercise(key: string, nextValue: number) {
     setDraftCounts((current) => ({
       ...current,
@@ -643,11 +762,19 @@ export default function App() {
     const feet = Number(profileDraft.heightFeet);
     const inches = Number(profileDraft.heightInches);
     const startingWeightLbs = Number(profileDraft.weightLbs);
+    const username = profileDraft.username.trim().replace(/\s+/g, ' ');
     const totalInches = feet * 12 + inches;
     const heightCm = totalInches * CM_PER_IN;
     const startingWeightKg = startingWeightLbs * KG_PER_LB;
     const reminderStartHour = Math.round(profileDraft.reminderStartHour);
     const reminderEndHour = Math.round(profileDraft.reminderEndHour);
+
+    if (username.length < 2 || username.length > 32) {
+      if (!silent) {
+        Alert.alert('Username needs a name', 'Use 2 to 32 characters for what QuickRep should call you.');
+      }
+      return null;
+    }
 
     if (!Number.isFinite(feet) || feet < 3 || feet > 8 || !Number.isFinite(inches) || inches < 0 || inches > 11) {
       if (!silent) {
@@ -689,16 +816,14 @@ export default function App() {
     }
 
     return {
+      username,
       heightCm,
       startingWeightKg,
-      tone: profile?.tone ?? DEFAULT_PROFILE.tone,
+      tone: profileDraft.tone,
       reminderCount: profileDraft.reminderCount,
       reminderStartHour,
       reminderEndHour,
-      trackedExerciseKeys:
-        profile?.trackedExerciseKeys && profile.trackedExerciseKeys.length > 0
-          ? profile.trackedExerciseKeys
-          : DEFAULT_USER_WORKOUT_KEYS,
+      trackedExerciseKeys: profileDraft.trackedExerciseKeys,
       permissionStatus: profile?.permissionStatus ?? 'undetermined',
       updatedAt: new Date().toISOString(),
     };
@@ -831,11 +956,14 @@ export default function App() {
     };
 
     const unchanged =
+      profile.username === nextProfile.username &&
       profile.heightCm === nextProfile.heightCm &&
       profile.startingWeightKg === nextProfile.startingWeightKg &&
+      profile.tone === nextProfile.tone &&
       profile.reminderCount === nextProfile.reminderCount &&
       profile.reminderStartHour === nextProfile.reminderStartHour &&
-      profile.reminderEndHour === nextProfile.reminderEndHour;
+      profile.reminderEndHour === nextProfile.reminderEndHour &&
+      profile.trackedExerciseKeys.join('|') === nextProfile.trackedExerciseKeys.join('|');
 
     if (unchanged) {
       return;
@@ -880,13 +1008,24 @@ export default function App() {
       <SafeAreaView style={styles.screen}>
         <StatusBar style="dark" />
         <BackgroundDecor />
-        <SetupSheet
-          draft={profileDraft}
-          isSaving={isSavingProfile}
-          isOnboarding
-          onDraftChange={updateDraftValue}
-          onReminderCountChange={updateReminderCount}
-          onSave={handleSaveProfile}
+        {hasViewedIntro ? (
+          <SetupSheet
+            draft={profileDraft}
+            isSaving={isSavingProfile}
+            isOnboarding
+            onDraftChange={updateDraftValue}
+            onReminderCountChange={updateReminderCount}
+            onToneChange={updateTone}
+            onWorkoutToggle={toggleTrackedWorkout}
+            onSave={handleSaveProfile}
+            onShowHowItWorks={() => setIsHowItWorksOpen(true)}
+          />
+        ) : (
+          <IntroLandingPage onGetStarted={() => setHasViewedIntro(true)} />
+        )}
+        <HowItWorksModal
+          visible={isHowItWorksOpen}
+          onClose={() => setIsHowItWorksOpen(false)}
         />
       </SafeAreaView>
     );
@@ -937,7 +1076,7 @@ export default function App() {
           <View style={[styles.hero, styles.heroPremium]}>
             <View style={styles.heroRibbon} />
             <View style={styles.heroRow}>
-              <Text style={styles.eyebrow}>Welcome back</Text>
+              <Text style={styles.eyebrow}>Welcome back, {profile.username}</Text>
               <Pressable style={styles.softButton} onPress={() => changeTab('settings')}>
                 <Text style={styles.softButtonText}>Settings</Text>
               </Pressable>
@@ -1337,11 +1476,14 @@ export default function App() {
           isSaving={isSavingProfile}
           onDraftChange={updateDraftValue}
           onReminderCountChange={updateReminderCount}
+          onToneChange={updateTone}
+          onWorkoutToggle={toggleTrackedWorkout}
           onSave={handleSaveProfile}
           notificationStatus={notificationsLabel}
           onEnableNotifications={handleEnableNotifications}
           onResetData={handleResetAppData}
           isResettingData={isResettingData}
+          onShowHowItWorks={() => setIsHowItWorksOpen(true)}
         />
         </Animated.View>
       ) : null}
@@ -1368,6 +1510,10 @@ export default function App() {
         onChange={changeTab}
         onLogPress={openLogSheet}
         logFabScale={logFabScale}
+      />
+      <HowItWorksModal
+        visible={isHowItWorksOpen}
+        onClose={() => setIsHowItWorksOpen(false)}
       />
       <Modal visible={selectedSession !== null} transparent animationType="fade">
         <View style={styles.overlay}>
@@ -1407,18 +1553,158 @@ export default function App() {
   );
 }
 
+function IntroLandingPage({ onGetStarted }: { onGetStarted: () => void }) {
+  return (
+    <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
+      <View style={[styles.hero, styles.introHero]}>
+        <View style={styles.heroRibbon} />
+        <Text style={styles.eyebrow}>Move more without rearranging your day</Text>
+        <Text style={styles.brand}>QuickRep</Text>
+        <Text style={styles.introHeadline}>One hard-but-not-draining set, a few times a day.</Text>
+        <Text style={styles.heroCopy}>
+          QuickRep is built for desk workers, runners, gym regulars, and anyone who wants
+          practical calisthenics without a full workout block. Set a daily window, get nudges,
+          log reps, and watch your numbers climb.
+        </Text>
+        <View style={styles.pills}>
+          <Pill label="1-5 minute sessions" accent />
+          <Pill label="No-equipment friendly" />
+          <Pill label="Stats over time" />
+        </View>
+        <Pressable style={styles.primaryButtonWide} onPress={onGetStarted}>
+          <Text style={styles.primaryButtonText}>Set up QuickRep</Text>
+        </Pressable>
+      </View>
+
+      <SectionTitle
+        title="The Method"
+        subtitle="Small sets spread through the day compound into real strength work."
+      />
+      <View style={styles.stack}>
+        <IntroStep
+          number="1"
+          title="Choose your cadence"
+          copy="Pick how many reminders you want each day and the time window when workouts make sense."
+        />
+        <IntroStep
+          number="2"
+          title="Move when prompted"
+          copy="Notifications give you a short motivational nudge. Do one set and stop about one rep before failure."
+        />
+        <IntroStep
+          number="3"
+          title="Log reps fast"
+          copy="Record push-ups, pull-ups, squats, or the workouts you choose to track. You can adjust the list later."
+        />
+        <IntroStep
+          number="4"
+          title="Raise the baseline"
+          copy="QuickRep tracks daily, weekly, monthly, and long-term trends so you can keep improving each exercise."
+        />
+      </View>
+
+      <View style={[styles.card, styles.greenCard]}>
+        <Text style={styles.compareTitle}>Who it is for</Text>
+        <Text style={styles.compareCopy}>
+          Use it as a strength supplement, a desk-break routine, or a realistic starting point
+          when the gym is not happening. The goal is simple: more quality reps, more often,
+          without wrecking the rest of your day.
+        </Text>
+      </View>
+    </ScrollView>
+  );
+}
+
+function IntroStep({ number, title, copy }: { number: string; title: string; copy: string }) {
+  return (
+    <View style={styles.introStep}>
+      <View style={styles.stepBadge}>
+        <Text style={styles.stepBadgeText}>{number}</Text>
+      </View>
+      <View style={styles.stepCopy}>
+        <Text style={styles.compareTitle}>{title}</Text>
+        <Text style={styles.compareCopy}>{copy}</Text>
+      </View>
+    </View>
+  );
+}
+
+function HowItWorksModal({
+  visible,
+  onClose,
+}: {
+  visible: boolean;
+  onClose: () => void;
+}) {
+  return (
+    <Modal visible={visible} animationType="slide">
+      <SafeAreaView style={styles.screen}>
+        <BackgroundDecor />
+        <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
+          <View style={styles.hero}>
+            <View style={styles.heroRow}>
+              <Text style={styles.eyebrow}>How QuickRep works</Text>
+              <Pressable style={styles.softButton} onPress={onClose}>
+                <Text style={styles.softButtonText}>Close</Text>
+              </Pressable>
+            </View>
+            <Text style={styles.brand}>Short Sets. Real Trends.</Text>
+            <Text style={styles.heroCopy}>
+              QuickRep helps you fit 1-5 minute calisthenics sets into normal days. Set your
+              reminder window, choose your workouts, move when prompted, and log reps.
+            </Text>
+          </View>
+
+          <View style={styles.stack}>
+            <IntroStep
+              number="1"
+              title="Set reminders"
+              copy="Choose how many nudges you want and when they should happen. QuickRep spreads them through that window."
+            />
+            <IntroStep
+              number="2"
+              title="Train just shy of failure"
+              copy="Do one clean set, stopping about one rep before failure so you can keep working, running, or living your day."
+            />
+            <IntroStep
+              number="3"
+              title="Log every set"
+              copy="Use the log sheet to enter reps for your tracked exercises. Your workout list and reminder tone are adjustable in settings."
+            />
+            <IntroStep
+              number="4"
+              title="Watch progress"
+              copy="Stats show streaks, totals, per-exercise momentum, and comparisons across days, weeks, months, and years."
+            />
+          </View>
+
+          <View style={styles.card}>
+            <Text style={styles.compareTitle}>Contact</Text>
+            <Text style={styles.compareCopy}>
+              For issues, requests, or feedback, email {CONTACT_EMAIL}.
+            </Text>
+          </View>
+        </ScrollView>
+      </SafeAreaView>
+    </Modal>
+  );
+}
+
 type SetupSheetProps = {
   draft: ProfileDraft;
   isSaving: boolean;
   isOnboarding?: boolean;
   onDraftChange: <K extends keyof ProfileDraft>(key: K, value: ProfileDraft[K]) => void;
   onReminderCountChange: (nextCount: ReminderCount) => void;
+  onToneChange: (tone: Profile['tone']) => void;
+  onWorkoutToggle: (key: string) => void;
   onSave: () => void;
   onClose?: () => void;
   notificationStatus?: string;
   onEnableNotifications?: () => void;
   onResetData?: () => void;
   isResettingData?: boolean;
+  onShowHowItWorks?: () => void;
 };
 
 function SetupSheet({
@@ -1427,12 +1713,15 @@ function SetupSheet({
   isOnboarding = false,
   onDraftChange,
   onReminderCountChange,
+  onToneChange,
+  onWorkoutToggle,
   onSave,
   onClose,
   notificationStatus = 'Not set',
   onEnableNotifications,
   onResetData,
   isResettingData = false,
+  onShowHowItWorks,
 }: SetupSheetProps) {
   return (
     <KeyboardAvoidingView
@@ -1459,6 +1748,18 @@ function SetupSheet({
         </View>
 
         <View style={styles.card}>
+          <Text style={styles.fieldLabel}>Username</Text>
+          <TextInput
+            value={draft.username}
+            onChangeText={(value) => onDraftChange('username', value)}
+            autoCapitalize="words"
+            autoCorrect={false}
+            maxLength={32}
+            placeholder="What should we call you?"
+            placeholderTextColor="#9d8f83"
+            style={styles.input}
+          />
+
           <Text style={styles.fieldLabel}>Height (ft / in)</Text>
           <View style={styles.row}>
             <TextInput
@@ -1515,7 +1816,77 @@ function SetupSheet({
           <Text style={styles.compareCopy}>
             Reminders randomize between your wake/sleep window and spread through the day.
           </Text>
+
+          <Text style={styles.fieldLabel}>Reminder style</Text>
+          <View style={styles.segmentedControl}>
+            {[
+              { value: 'mild' as const, label: 'Calm' },
+              { value: 'medium' as const, label: 'Sharp' },
+              { value: 'savage' as const, label: 'Witty' },
+            ].map((option) => (
+              <Pressable
+                key={option.value}
+                style={[
+                  styles.segmentButton,
+                  draft.tone === option.value ? styles.segmentButtonActive : null,
+                ]}
+                onPress={() => onToneChange(option.value)}
+              >
+                <Text
+                  style={[
+                    styles.segmentButtonText,
+                    draft.tone === option.value ? styles.segmentButtonTextActive : null,
+                  ]}
+                >
+                  {option.label}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+
+          <Text style={styles.fieldLabel}>Workouts to track</Text>
+          <View style={styles.workoutPicker}>
+            {ALL_WORKOUTS_TABLE.map((workout) => {
+              const isSelected = draft.trackedExerciseKeys.includes(workout.key);
+
+              return (
+                <Pressable
+                  key={workout.key}
+                  style={[
+                    styles.workoutChoice,
+                    isSelected ? styles.workoutChoiceSelected : null,
+                    { borderColor: isSelected ? workout.color : COLORS.border },
+                  ]}
+                  onPress={() => onWorkoutToggle(workout.key)}
+                >
+                  <View style={[styles.workoutDot, { backgroundColor: workout.color }]} />
+                  <Text style={styles.workoutChoiceText}>{workout.label}</Text>
+                  <Text style={styles.workoutChoiceState}>{isSelected ? 'On' : 'Off'}</Text>
+                </Pressable>
+              );
+            })}
+          </View>
         </View>
+        {!isOnboarding ? (
+          <View style={styles.card}>
+            <Text style={styles.compareTitle}>Help and contact</Text>
+            <Text style={styles.compareCopy}>
+              Review the method, setup flow, logging, and progress tracking anytime.
+            </Text>
+            <View style={styles.row}>
+              {onShowHowItWorks ? (
+                <Pressable style={styles.softButton} onPress={onShowHowItWorks}>
+                  <Text style={styles.softButtonText}>How QuickRep works</Text>
+                </Pressable>
+              ) : null}
+            </View>
+            <Text style={styles.compareCopy}>Email: {CONTACT_EMAIL}</Text>
+          </View>
+        ) : onShowHowItWorks ? (
+          <Pressable style={styles.softButton} onPress={onShowHowItWorks}>
+            <Text style={styles.softButtonText}>How QuickRep works</Text>
+          </Pressable>
+        ) : null}
         {!isOnboarding ? (
           <View style={styles.card}>
             <Text style={styles.compareTitle}>Notifications</Text>
@@ -2167,6 +2538,18 @@ const styles = StyleSheet.create({
     },
     elevation: 4,
   },
+  introHero: {
+    backgroundColor: '#fff3e1',
+    borderColor: '#efc27d',
+    gap: 16,
+  },
+  introHeadline: {
+    color: COLORS.ink,
+    fontFamily: 'Avenir Next',
+    fontWeight: '800',
+    fontSize: 28,
+    lineHeight: 32,
+  },
   heroRibbon: {
     position: 'absolute',
     top: -30,
@@ -2389,6 +2772,34 @@ const styles = StyleSheet.create({
     },
     elevation: 2,
   },
+  introStep: {
+    backgroundColor: COLORS.card,
+    borderRadius: 20,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    flexDirection: 'row',
+    gap: 14,
+    alignItems: 'flex-start',
+  },
+  stepBadge: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: COLORS.coral,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stepBadgeText: {
+    color: '#fffdfa',
+    fontFamily: 'Avenir Next',
+    fontWeight: '800',
+    fontSize: 14,
+  },
+  stepCopy: {
+    flex: 1,
+    gap: 6,
+  },
   tintedCard: {
     backgroundColor: '#fce2c4',
   },
@@ -2436,6 +2847,68 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     fontSize: 18,
     marginBottom: 16,
+  },
+  segmentedControl: {
+    flexDirection: 'row',
+    backgroundColor: '#efe4d4',
+    borderRadius: 16,
+    padding: 4,
+    gap: 4,
+    marginBottom: 16,
+  },
+  segmentButton: {
+    flex: 1,
+    borderRadius: 12,
+    paddingVertical: 10,
+    alignItems: 'center',
+  },
+  segmentButtonActive: {
+    backgroundColor: COLORS.card,
+    borderWidth: 1,
+    borderColor: '#e4d0b6',
+  },
+  segmentButtonText: {
+    color: COLORS.muted,
+    fontFamily: 'Avenir Next',
+    fontWeight: '800',
+    fontSize: 13,
+  },
+  segmentButtonTextActive: {
+    color: COLORS.ink,
+  },
+  workoutPicker: {
+    gap: 10,
+  },
+  workoutChoice: {
+    backgroundColor: '#fffdfa',
+    borderRadius: 16,
+    borderWidth: 1,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  workoutChoiceSelected: {
+    backgroundColor: '#fff6eb',
+  },
+  workoutDot: {
+    width: 12,
+    height: 12,
+    borderRadius: 6,
+  },
+  workoutChoiceText: {
+    flex: 1,
+    color: COLORS.ink,
+    fontFamily: 'Avenir Next',
+    fontWeight: '800',
+    fontSize: 14,
+  },
+  workoutChoiceState: {
+    color: COLORS.muted,
+    fontFamily: 'Avenir Next',
+    fontWeight: '800',
+    fontSize: 12,
   },
   inlineInput: {
     flex: 1,

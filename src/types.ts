@@ -14,6 +14,7 @@ export type WorkoutDefinition = {
 };
 
 export type Profile = {
+  username: string;
   heightCm: number;
   startingWeightKg: number;
   tone: ToneLevel;

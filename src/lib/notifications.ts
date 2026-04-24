@@ -4,6 +4,35 @@ import { addDays, startOfDay } from './date';
 import { NotificationPermission, Profile, ToneLevel } from '../types';
 
 const MAX_PENDING_NOTIFICATIONS = 56;
+export const REMINDER_NOTIFICATION_CATEGORY = 'quickrep-reminder-actions';
+export const REMINDER_LOG_ACTION = 'quickrep-reminder-log-now';
+export const REMINDER_DISMISS_ACTION = 'quickrep-reminder-dismiss';
+const REMINDER_ACTION_PROMPT = 'Log your reps in QuickRep now.';
+
+export async function registerReminderNotificationCategory() {
+  await Notifications.setNotificationCategoryAsync(
+    REMINDER_NOTIFICATION_CATEGORY,
+    [
+      {
+        identifier: REMINDER_LOG_ACTION,
+        buttonTitle: 'Log now',
+        options: {
+          opensAppToForeground: true,
+        },
+      },
+      {
+        identifier: REMINDER_DISMISS_ACTION,
+        buttonTitle: 'Dismiss',
+        options: {
+          opensAppToForeground: false,
+        },
+      },
+    ],
+    {
+      customDismissAction: true,
+    }
+  );
+}
 
 function normalizePermission(
   permission: Notifications.NotificationPermissionsStatus
@@ -48,9 +77,11 @@ export async function scheduleTestNotification(tone: ToneLevel, message?: string
     content: {
       title: 'Workout Reminder',
       subtitle: 'QuickRep',
-      body: message ?? pickMotivation(tone),
+      body: `${message ?? pickMotivation(tone)}\n${REMINDER_ACTION_PROMPT}`,
+      categoryIdentifier: REMINDER_NOTIFICATION_CATEGORY,
       data: {
-        kind: 'test-reminder',
+        kind: 'reminder',
+        reminderToken: `test-${Date.now()}`,
       },
     },
     trigger: {
@@ -141,7 +172,8 @@ export async function syncReminderSchedule(profile: Profile) {
         content: {
           title: 'Workout Reminder',
           subtitle: 'QuickRep',
-          body: message,
+          body: `${message}\n${REMINDER_ACTION_PROMPT}`,
+          categoryIdentifier: REMINDER_NOTIFICATION_CATEGORY,
           data: {
             kind: 'reminder',
             reminderToken: `${reminderDate.toISOString()}-${dayOffset}`,
