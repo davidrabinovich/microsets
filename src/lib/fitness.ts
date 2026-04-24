@@ -32,11 +32,15 @@ export function currentWeightKg(profile: Profile | null, weights: WeightEntry[])
 export function calculateCalories({
   counts,
   weightKg,
+  heightCm,
 }: {
   counts: ExerciseCounts;
   weightKg: number;
+  heightCm?: number;
 }) {
   const safeWeightKg = Math.max(35, Math.min(250, weightKg || 75));
+  const safeHeightCm = Math.max(120, Math.min(230, heightCm || 178));
+  const heightRatio = safeHeightCm / 178;
   const caloriesPerMinuteAtMet = (met: number) => (met * 3.5 * safeWeightKg) / 200;
   const workoutMap = new Map(ALL_WORKOUTS_TABLE.map((workout) => [workout.key, workout]));
   let calories = 0;
@@ -50,7 +54,10 @@ export function calculateCalories({
     const workout = workoutMap.get(key);
     const met = workout?.met ?? 6;
     const secondsPerRep = workout?.secondsPerRep ?? 2;
-    calories += (count * secondsPerRep * caloriesPerMinuteAtMet(met)) / 60;
+    const heightSensitivity = workout?.heightSensitivity ?? 0.5;
+    const heightAdjustedSecondsPerRep =
+      secondsPerRep * Math.max(0.9, Math.min(1.12, 1 + (heightRatio - 1) * heightSensitivity));
+    calories += (count * heightAdjustedSecondsPerRep * caloriesPerMinuteAtMet(met)) / 60;
   }
 
   return Math.max(0, calories);

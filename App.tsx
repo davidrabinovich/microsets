@@ -1073,6 +1073,7 @@ export default function App() {
       const calories = calculateCalories({
         counts: loggedCounts,
         weightKg: latestWeight,
+        heightCm: profile.heightCm,
       });
 
       const session = {
@@ -1210,6 +1211,7 @@ export default function App() {
   const previewCalories = calculateCalories({
     counts: draftCounts,
     weightKg: latestWeight,
+    heightCm: profile.heightCm,
   });
 
   const notificationsLabel =

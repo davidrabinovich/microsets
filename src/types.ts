@@ -13,6 +13,7 @@ export type WorkoutDefinition = {
   color: string;
   met: number;
   secondsPerRep: number;
+  heightSensitivity: number;
 };
 
 export type WorkoutGroup = {
