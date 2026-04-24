@@ -42,6 +42,9 @@
         "projectId": "071909a9-7f87-49a0-8ec9-947ab8eec8b5"
       }
     },
-    "owner": "davidrab"
+    "owner": "davidrab",
+    "updates": {
+      "url": "https://u.expo.dev/071909a9-7f87-49a0-8ec9-947ab8eec8b5"
+    }
   }
 }
