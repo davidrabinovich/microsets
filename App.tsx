@@ -756,10 +756,13 @@ export default function App() {
       setLastPromptedReminderId('');
       setDraftCounts(zeroCounts());
       setSelectedSession(null);
+      setIsLogSheetOpen(false);
+      setIsHistoryOpen(false);
+      setHasViewedIntro(false);
       setAppData(EMPTY_APP_DATA);
       setProfileDraft(createDraft(null));
       setActiveTab('home');
-      setStatusMessage('All local data was permanently deleted. App reset complete.');
+      setStatusMessage('');
       await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     } catch (error) {
       console.error(error);
@@ -826,6 +829,21 @@ export default function App() {
 
   function selectWorkoutGroup(groupId: string) {
     setProfileDraft((current) => {
+      const activeGroup =
+        current.workoutGroups.find((group) => group.id === current.activeWorkoutGroupId) ??
+        current.workoutGroups[0];
+      if (
+        activeGroup &&
+        activeGroup.id !== groupId &&
+        normalizeWorkoutKeys(activeGroup.exerciseKeys).length === 0
+      ) {
+        Alert.alert(
+          'Workout group needs exercises',
+          `Add at least one workout to "${activeGroup.name}" before switching groups. Empty workout groups are not allowed.`
+        );
+        return current;
+      }
+
       const nextGroup = current.workoutGroups.find((group) => group.id === groupId);
       if (!nextGroup) {
         return current;
@@ -841,13 +859,21 @@ export default function App() {
 
   function createWorkoutGroup() {
     setProfileDraft((current) => {
-      const activeGroup =
-        current.workoutGroups.find((group) => group.id === current.activeWorkoutGroupId) ??
-        current.workoutGroups[0];
+      const emptyGroup = current.workoutGroups.find(
+        (group) => normalizeWorkoutKeys(group.exerciseKeys).length === 0
+      );
+      if (emptyGroup) {
+        Alert.alert(
+          'Workout group needs exercises',
+          `Add at least one workout to "${emptyGroup.name}" before creating another group. Empty workout groups are not allowed.`
+        );
+        return current;
+      }
+
       const nextGroup = {
         id: `workout-group-${Date.now()}`,
         name: `Group ${current.workoutGroups.length + 1}`,
-        exerciseKeys: activeGroup?.exerciseKeys ?? DEFAULT_USER_WORKOUT_KEYS,
+        exerciseKeys: [],
       };
 
       return {
@@ -895,7 +921,7 @@ export default function App() {
 
       return {
         ...group,
-        exerciseKeys: nextKeys.length > 0 ? nextKeys : group.exerciseKeys,
+        exerciseKeys: nextKeys,
       };
     });
   }
@@ -923,10 +949,11 @@ export default function App() {
         id: group.id,
         name: group.name.trim().slice(0, 32) || `Group ${index + 1}`,
         exerciseKeys: normalizeWorkoutKeys(group.exerciseKeys),
-      }))
-      .filter((group) => group.exerciseKeys.length > 0);
-    const workoutGroups =
-      cleanedGroups.length > 0 ? cleanedGroups : [createDefaultWorkoutGroup(DEFAULT_USER_WORKOUT_KEYS)];
+      }));
+    const emptyGroup = cleanedGroups.find((group) => group.exerciseKeys.length === 0);
+    const workoutGroups = cleanedGroups.length > 0
+      ? cleanedGroups
+      : [createDefaultWorkoutGroup(DEFAULT_USER_WORKOUT_KEYS)];
     const activeWorkoutGroupId = workoutGroups.some(
       (group) => group.id === profileDraft.activeWorkoutGroupId
     )
@@ -938,6 +965,16 @@ export default function App() {
     if (username.length === 1 || username.length > 32) {
       if (!silent) {
         Alert.alert('Username needs a name', 'Leave it blank or use 2 to 32 characters for what QuickRep should call you.');
+      }
+      return null;
+    }
+
+    if (emptyGroup) {
+      if (!silent) {
+        Alert.alert(
+          'Workout group needs exercises',
+          `Add at least one workout to "${emptyGroup.name}" before saving. Empty workout groups are not allowed.`
+        );
       }
       return null;
     }
@@ -1419,7 +1456,7 @@ export default function App() {
               Review past sessions without crowding the stats dashboard.
             </Text>
             <Pressable style={styles.softButton} onPress={() => setIsHistoryOpen(true)}>
-              <Text style={styles.softButtonText}>View history</Text>
+              <Text style={styles.softButtonText}>View log history</Text>
             </Pressable>
           </View>
           <SectionTitle
@@ -1690,9 +1727,6 @@ export default function App() {
       <HistoryModal
         visible={isHistoryOpen}
         sessions={appData.sessions}
-        recentSessions={recentSessions}
-        recentReps={recentReps}
-        recentCalories={recentCalories}
         onClose={() => setIsHistoryOpen(false)}
         onSelectSession={setSelectedSession}
       />
@@ -1878,17 +1912,11 @@ function HowItWorksModal({
 function HistoryModal({
   visible,
   sessions,
-  recentSessions,
-  recentReps,
-  recentCalories,
   onClose,
   onSelectSession,
 }: {
   visible: boolean;
   sessions: Session[];
-  recentSessions: Session[];
-  recentReps: number;
-  recentCalories: number;
   onClose: () => void;
   onSelectSession: (session: Session) => void;
 }) {
@@ -1896,28 +1924,10 @@ function HistoryModal({
     <Modal visible={visible} animationType="slide">
       <SafeAreaView style={styles.screen}>
         <BackgroundDecor />
-        <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
-          <View style={styles.hero}>
-            <View style={styles.heroRow}>
-              <Text style={styles.eyebrow}>Stats archive</Text>
-              <Pressable style={styles.softButton} onPress={onClose}>
-                <Text style={styles.softButtonText}>Close</Text>
-              </Pressable>
-            </View>
-            <Text style={styles.brand}>History</Text>
-            <Text style={styles.heroCopy}>
-              Past logs stay tucked into stats, ready when you need the full record.
-            </Text>
-          </View>
-          <View style={styles.grid}>
-            <SmallStat label="Sessions (7d)" value={`${recentSessions.length}`} accent />
-            <SmallStat label="Reps (7d)" value={`${recentReps}`} />
-            <SmallStat label="Calories (7d)" value={recentCalories.toFixed(1)} />
-            <SmallStat
-              label="Latest"
-              value={sessions[0] ? formatSessionStamp(sessions[0].timestamp).slice(0, 10) : '-'}
-            />
-          </View>
+        <Pressable style={styles.floatingCloseButton} onPress={onClose}>
+          <Text style={styles.floatingCloseText}>X</Text>
+        </Pressable>
+        <ScrollView contentContainerStyle={styles.historyScroll} showsVerticalScrollIndicator={false}>
           <View style={styles.stack}>
             {sessions.length === 0 ? (
               <View style={styles.card}>
@@ -2875,6 +2885,11 @@ const styles = StyleSheet.create({
     paddingTop: 14,
     paddingBottom: 156,
   },
+  historyScroll: {
+    paddingHorizontal: 20,
+    paddingTop: 72,
+    paddingBottom: 120,
+  },
   hero: {
     backgroundColor: COLORS.card,
     borderRadius: 28,
@@ -3375,6 +3390,26 @@ const styles = StyleSheet.create({
     fontFamily: 'Avenir Next',
     fontWeight: '700',
     fontSize: 14,
+  },
+  floatingCloseButton: {
+    position: 'absolute',
+    top: 18,
+    right: 18,
+    zIndex: 20,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: '#efe4d4',
+    borderWidth: 1,
+    borderColor: '#e4d0b6',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  floatingCloseText: {
+    color: COLORS.ink,
+    fontFamily: 'Avenir Next',
+    fontWeight: '900',
+    fontSize: 15,
   },
   primaryButton: {
     backgroundColor: COLORS.coral,
