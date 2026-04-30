@@ -6,6 +6,8 @@ workflows:
     integrations:
       app_store_connect: codemagic
     environment:
+      groups:
+        - "ios config"
       ios_signing:
         distribution_type: app_store
         bundle_identifier: com.davidrabinovich.quickrep
@@ -34,7 +36,7 @@ workflows:
         script: |
           APPLE_APP_ID="${APP_APPLE_ID:-$APP_STORE_APPLE_ID}"
           if [ -z "$APPLE_APP_ID" ]; then
-            echo "Missing App Store Connect app Apple ID. Set APP_APPLE_ID in Codemagic environment variables."
+            echo "Missing App Store Connect app Apple ID. Set APP_STORE_APPLE_ID in the Codemagic ios config variable group."
             exit 1
           fi
 
