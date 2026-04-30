@@ -30,6 +30,7 @@ import {
 } from './src/lib/fitness';
 import {
   getNotificationPermission,
+  isReminderWindowLongEnough,
   registerReminderNotificationCategory,
   REMINDER_DISMISS_ACTION,
   REMINDER_LOG_ACTION,
@@ -899,6 +900,24 @@ export default function App() {
     if (reminderEndHour <= reminderStartHour) {
       if (!silent) {
         Alert.alert('Reminder window is invalid', 'Sleep time must be later than wake time.');
+      }
+      return null;
+    }
+
+    if (
+      !isReminderWindowLongEnough(
+        profileDraft.reminderCount,
+        reminderStartHour,
+        reminderEndHour
+      )
+    ) {
+      if (!silent) {
+        Alert.alert(
+          'Reminder window is too short',
+          `${profileDraft.reminderCount} daily reminders need at least ${Math.ceil(
+            (profileDraft.reminderCount * 45) / 60
+          )} hours between wake and sleep.`
+        );
       }
       return null;
     }

@@ -4,10 +4,25 @@ import { addDays, startOfDay } from './date';
 import { NotificationPermission, Profile } from '../types';
 
 const MAX_PENDING_NOTIFICATIONS = 56;
+export const MIN_REMINDER_WINDOW_MINUTES_PER_REMINDER = 45;
 export const REMINDER_NOTIFICATION_CATEGORY = 'microsets-reminder-actions';
 export const REMINDER_LOG_ACTION = 'microsets-reminder-log-now';
 export const REMINDER_DISMISS_ACTION = 'microsets-reminder-dismiss';
 const REMINDER_ACTION_PROMPT = 'Log your reps in MicroSets now.';
+
+export function minimumReminderWindowMinutes(reminderCount: number) {
+  return Math.max(1, Math.floor(reminderCount)) * MIN_REMINDER_WINDOW_MINUTES_PER_REMINDER;
+}
+
+export function isReminderWindowLongEnough(
+  reminderCount: number,
+  reminderStartHour: number,
+  reminderEndHour: number
+) {
+  const startHour = Math.round(reminderStartHour);
+  const endHour = Math.round(reminderEndHour);
+  return (endHour - startHour) * 60 >= minimumReminderWindowMinutes(reminderCount);
+}
 
 export async function registerReminderNotificationCategory() {
   await Notifications.setNotificationCategoryAsync(
@@ -91,8 +106,26 @@ export async function scheduleTestNotification(message?: string, username?: stri
   });
 }
 
-function randomInt(min: number, max: number) {
-  return Math.floor(Math.random() * (max - min + 1)) + min;
+function distributeMinutes(totalMinutes: number, slotCount: number) {
+  if (slotCount <= 0) {
+    return [];
+  }
+
+  const weights = Array.from({ length: slotCount }, () => Math.random() + 0.2);
+  const weightTotal = weights.reduce((sum, weight) => sum + weight, 0);
+  const rawAllocations = weights.map((weight) => (weight / weightTotal) * totalMinutes);
+  const allocations = rawAllocations.map(Math.floor);
+  let remainingMinutes = totalMinutes - allocations.reduce((sum, minutes) => sum + minutes, 0);
+  const remainderOrder = rawAllocations
+    .map((minutes, index) => ({ index, remainder: minutes - Math.floor(minutes) }))
+    .sort((left, right) => right.remainder - left.remainder);
+
+  for (let index = 0; index < remainderOrder.length && remainingMinutes > 0; index += 1) {
+    allocations[remainderOrder[index].index] += 1;
+    remainingMinutes -= 1;
+  }
+
+  return allocations;
 }
 
 function reminderDatesForDay(
@@ -106,24 +139,23 @@ function reminderDatesForDay(
   const startMinutes = safeStartHour * 60;
   const endMinutes = safeEndHour * 60;
   const totalMinutes = endMinutes - startMinutes;
-  const segmentSize = totalMinutes / Math.max(reminderCount, 1);
+  const safeReminderCount = Math.max(1, Math.floor(reminderCount));
+  const minimumSpacing = Math.min(
+    MIN_REMINDER_WINDOW_MINUTES_PER_REMINDER,
+    Math.floor(totalMinutes / safeReminderCount)
+  );
+  const flexibleMinutes = Math.max(0, totalMinutes - minimumSpacing * (safeReminderCount - 1));
+  const slackBuckets = distributeMinutes(flexibleMinutes, safeReminderCount + 1);
   const dates: Date[] = [];
+  let minuteOfDay = startMinutes + slackBuckets[0];
 
-  for (let index = 0; index < reminderCount; index += 1) {
-    const segmentStart = Math.floor(startMinutes + segmentSize * index);
-    const segmentEnd = Math.max(segmentStart, Math.ceil(startMinutes + segmentSize * (index + 1)) - 1);
-    const segmentWidth = Math.max(1, segmentEnd - segmentStart + 1);
-    const guard = Math.min(15, Math.floor(segmentWidth * 0.2));
-    const randomStart = segmentStart + guard;
-    const randomEnd = segmentEnd - guard;
-    const minuteOfDay =
-      randomEnd >= randomStart
-        ? randomInt(randomStart, randomEnd)
-        : randomInt(segmentStart, segmentEnd);
+  for (let index = 0; index < safeReminderCount; index += 1) {
     const date = new Date(day);
 
     date.setHours(Math.floor(minuteOfDay / 60), minuteOfDay % 60, 0, 0);
     dates.push(date);
+
+    minuteOfDay += minimumSpacing + slackBuckets[index + 1];
   }
 
   return dates.sort((left, right) => left.getTime() - right.getTime());
@@ -141,6 +173,20 @@ export async function syncReminderSchedule(profile: Profile) {
   }
 
   await Notifications.cancelAllScheduledNotificationsAsync();
+
+  if (
+    !isReminderWindowLongEnough(
+      profile.reminderCount,
+      profile.reminderStartHour,
+      profile.reminderEndHour
+    )
+  ) {
+    return {
+      permission,
+      scheduledCount: 0,
+      horizonDays: 0,
+    };
+  }
 
   const horizonDays = Math.max(
     7,
