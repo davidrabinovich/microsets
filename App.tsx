@@ -110,6 +110,10 @@ const KG_PER_LB = 0.45359237;
 const CM_PER_IN = 2.54;
 const REMINDER_PROMPT_KEY = 'quickrep/last-prompted-reminder-id/v1';
 const CONTACT_EMAIL = 'rabinovich.david1@gmail.com';
+const LOCAL_PRIVACY_COPY =
+  'QuickRep stores your profile, workout logs, weight entries, and reminder settings on this device.';
+const FITNESS_DISCLOSURE_COPY =
+  'Calorie values are estimates for habit tracking only. QuickRep is not medical advice.';
 
 type AppTab = 'home' | 'stats' | 'workouts' | 'settings';
 
@@ -1898,6 +1902,12 @@ function HowItWorksModal({
           </View>
 
           <View style={styles.card}>
+            <Text style={styles.compareTitle}>Privacy and fitness note</Text>
+            <Text style={styles.compareCopy}>{LOCAL_PRIVACY_COPY}</Text>
+            <Text style={styles.compareCopy}>{FITNESS_DISCLOSURE_COPY}</Text>
+          </View>
+
+          <View style={styles.card}>
             <Text style={styles.compareTitle}>Contact</Text>
             <Text style={styles.compareCopy}>
               For issues, requests, or feedback, email {CONTACT_EMAIL}.
@@ -2112,6 +2122,8 @@ function SetupSheet({
             <Text style={styles.compareCopy}>
               Review the method, setup flow, logging, and progress tracking anytime.
             </Text>
+            <Text style={styles.compareCopy}>{LOCAL_PRIVACY_COPY}</Text>
+            <Text style={styles.compareCopy}>{FITNESS_DISCLOSURE_COPY}</Text>
             <View style={styles.row}>
               {onShowHowItWorks ? (
                 <Pressable style={styles.softButton} onPress={onShowHowItWorks}>
