@@ -52,6 +52,7 @@ import {
   Profile,
   ReminderCount,
   Session,
+  VacationMode,
   WorkoutGroup,
 } from './src/types';
 import { COLORS, styles } from './src/styles';
@@ -90,6 +91,13 @@ import {
   progressRatio,
   zeroCounts,
 } from './src/lib/profileDraft';
+import {
+  clearExpiredVacationPause,
+  clampVacationDays,
+  isVacationPaused,
+  vacationStatusLabel,
+  vacationUntilFromDays,
+} from './src/lib/vacationMode';
 
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
@@ -124,6 +132,7 @@ export default function App() {
   const logFabScale = useState(() => new Animated.Value(1))[0];
 
   const profile = appData.profile;
+  const vacationPaused = profile ? isVacationPaused(profile) : false;
   const latestWeight = currentWeightKg(profile, appData.weights);
   const stats = buildDashboardStats(appData.sessions);
   const notificationsOff = profile ? profile.permissionStatus !== 'granted' : false;
@@ -409,7 +418,7 @@ export default function App() {
   }
 
   async function maybePromptLogSession(activeProfile: Profile | null = profile) {
-    if (!activeProfile || isPromptingReminderRef.current) {
+    if (!activeProfile || isVacationPaused(activeProfile) || isPromptingReminderRef.current) {
       return;
     }
 
@@ -516,23 +525,30 @@ export default function App() {
           }
 
           const permissionStatus = await getNotificationPermission();
-          const profileForSchedule: Profile = {
+          const profileForSchedule: Profile = clearExpiredVacationPause({
             ...appData.profile,
             permissionStatus,
-          };
+          });
 
-          if (permissionStatus !== appData.profile.permissionStatus) {
+          if (
+            permissionStatus !== appData.profile.permissionStatus ||
+            profileForSchedule.vacationMode !== appData.profile.vacationMode ||
+            profileForSchedule.vacationUntil !== appData.profile.vacationUntil
+          ) {
             const nextData: AppData = {
               ...appData,
               profile: profileForSchedule,
             };
             setAppData(nextData);
+            setProfileDraft(createDraft(profileForSchedule));
             await saveAppData(nextData);
           }
 
           if (permissionStatus === 'granted') {
             const sync = await syncReminderSchedule(profileForSchedule);
-            if (sync.scheduledCount === 0) {
+            if (isVacationPaused(profileForSchedule)) {
+              setStatusMessage(vacationStatusLabel(profileForSchedule));
+            } else if (sync.scheduledCount === 0) {
               setStatusMessage('Notifications are enabled, but no reminders are currently scheduled.');
             }
           }
@@ -562,19 +578,25 @@ export default function App() {
         if (permissionStatus === 'undetermined') {
           permissionStatus = await requestNotificationPermission();
         }
-        const nextProfile = {
+        const nextProfile = clearExpiredVacationPause({
           ...stored.profile,
           permissionStatus,
-        };
+        });
 
         if (permissionStatus === 'granted') {
           const sync = await syncReminderSchedule(nextProfile);
-          if (sync.scheduledCount === 0) {
+          if (isVacationPaused(nextProfile)) {
+            setStatusMessage(vacationStatusLabel(nextProfile));
+          } else if (sync.scheduledCount === 0) {
             setStatusMessage('Notifications are enabled, but no reminders are currently scheduled.');
           }
         }
 
-        if (permissionStatus !== stored.profile.permissionStatus) {
+        if (
+          permissionStatus !== stored.profile.permissionStatus ||
+          nextProfile.vacationMode !== stored.profile.vacationMode ||
+          nextProfile.vacationUntil !== stored.profile.vacationUntil
+        ) {
           const nextData = {
             ...stored,
             profile: nextProfile,
@@ -621,7 +643,9 @@ export default function App() {
     if (permissionStatus === 'granted') {
       const sync = await syncReminderSchedule(nextProfile);
       setStatusMessage(
-        `Notifications enabled. Scheduled ${sync.scheduledCount} reminders over ${sync.horizonDays} days.`
+        isVacationPaused(nextProfile)
+          ? vacationStatusLabel(nextProfile)
+          : `Notifications enabled. Scheduled ${sync.scheduledCount} reminders over ${sync.horizonDays} days.`
       );
       await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       return;
@@ -684,6 +708,46 @@ export default function App() {
     setProfileDraft((current) => ({
       ...current,
       reminderCount: nextCount,
+    }));
+  }
+
+  function updateVacationMode(mode: VacationMode) {
+    setProfileDraft((current) => {
+      if (mode === 'off') {
+        return {
+          ...current,
+          vacationMode: 'off',
+          vacationUntil: null,
+        };
+      }
+
+      if (mode === 'indefinite') {
+        return {
+          ...current,
+          vacationMode: 'indefinite',
+          vacationUntil: null,
+        };
+      }
+
+      const days = clampVacationDays(Number(current.vacationDays));
+      return {
+        ...current,
+        vacationMode: 'until',
+        vacationDays: String(days),
+        vacationUntil: vacationUntilFromDays(days),
+      };
+    });
+  }
+
+  function updateVacationDays(days: string) {
+    const numericText = days.replace(/[^0-9]/g, '').slice(0, 3);
+    const dayCount = clampVacationDays(Number(numericText || '1'));
+
+    setProfileDraft((current) => ({
+      ...current,
+      vacationMode: 'until',
+      vacationDays: numericText,
+      vacationUntil: vacationUntilFromDays(dayCount),
     }));
   }
 
@@ -830,6 +894,7 @@ export default function App() {
     const startingWeightKg = startingWeightLbs * KG_PER_LB;
     const reminderStartHour = Math.round(profileDraft.reminderStartHour);
     const reminderEndHour = Math.round(profileDraft.reminderEndHour);
+    const vacationDays = clampVacationDays(Number(profileDraft.vacationDays || '1'));
     const cleanedGroups = profileDraft.workoutGroups
       .map((group, index) => ({
         id: group.id,
@@ -933,6 +998,11 @@ export default function App() {
       trackedExerciseKeys: activeGroup.exerciseKeys,
       workoutGroups,
       activeWorkoutGroupId,
+      vacationMode: profileDraft.vacationMode,
+      vacationUntil:
+        profileDraft.vacationMode === 'until'
+          ? profileDraft.vacationUntil ?? vacationUntilFromDays(vacationDays)
+          : null,
       permissionStatus: profile?.permissionStatus ?? 'undetermined',
       updatedAt: new Date().toISOString(),
     };
@@ -977,7 +1047,9 @@ export default function App() {
       if (permissionStatus === 'granted') {
         const sync = await syncReminderSchedule(nextProfile);
         setStatusMessage(
-          `Locked in ${sync.scheduledCount} reminders across the next ${sync.horizonDays} days.`
+          isVacationPaused(nextProfile)
+            ? vacationStatusLabel(nextProfile)
+            : `Locked in ${sync.scheduledCount} reminders across the next ${sync.horizonDays} days.`
         );
       } else {
         setStatusMessage(
@@ -1078,6 +1150,8 @@ export default function App() {
       profile.reminderEndHour === nextProfile.reminderEndHour &&
       profile.trackedExerciseKeys.join('|') === nextProfile.trackedExerciseKeys.join('|') &&
       profile.activeWorkoutGroupId === nextProfile.activeWorkoutGroupId &&
+      profile.vacationMode === nextProfile.vacationMode &&
+      profile.vacationUntil === nextProfile.vacationUntil &&
       JSON.stringify(profile.workoutGroups) === JSON.stringify(nextProfile.workoutGroups);
 
     if (unchanged) {
@@ -1098,7 +1172,7 @@ export default function App() {
       if (nextProfile.permissionStatus === 'granted') {
         await syncReminderSchedule(nextProfile);
       }
-      setStatusMessage('Settings saved.');
+      setStatusMessage(isVacationPaused(nextProfile) ? vacationStatusLabel(nextProfile) : 'Settings saved.');
     } catch (error) {
       console.error(error);
       setStatusMessage('Could not auto-save settings. Check your latest edits.');
@@ -1130,6 +1204,8 @@ export default function App() {
             isOnboarding
             onDraftChange={updateDraftValue}
             onReminderCountChange={updateReminderCount}
+            onVacationModeChange={updateVacationMode}
+            onVacationDaysChange={updateVacationDays}
             onWorkoutToggle={toggleTrackedWorkout}
             onWorkoutGroupCreate={createWorkoutGroup}
             onWorkoutGroupSelect={selectWorkoutGroup}
@@ -1157,7 +1233,9 @@ export default function App() {
   });
 
   const notificationsLabel =
-    profile.permissionStatus === 'granted'
+    vacationPaused
+      ? 'Paused by vacation mode'
+      : profile.permissionStatus === 'granted'
       ? 'On'
       : profile.permissionStatus === 'denied'
         ? 'Off'
@@ -1193,6 +1271,15 @@ export default function App() {
               </Pressable>
             </View>
           ) : null}
+          {vacationPaused ? (
+            <View style={styles.warningCard}>
+              <Text style={styles.warningTitle}>Vacation mode is on</Text>
+              <Text style={styles.warningCopy}>{vacationStatusLabel(profile)}</Text>
+              <Pressable style={styles.warningButton} onPress={() => changeTab('settings')}>
+                <Text style={styles.warningButtonText}>Open Settings</Text>
+              </Pressable>
+            </View>
+          ) : null}
           <AnimatedReveal delay={20}>
           <View style={[styles.hero, styles.heroPremium]}>
             <View style={styles.heroRibbon} />
@@ -1210,7 +1297,10 @@ export default function App() {
               Keep the streak moving. Short sets, fast logging, zero friction.
             </Text>
             <View style={styles.pills}>
-              <Pill label={`${profile.reminderCount} reminders/day`} accent />
+              <Pill
+                label={vacationPaused ? 'Updates paused' : `${profile.reminderCount} reminders/day`}
+                accent
+              />
               <Pill label={`Window ${reminderWindowLabel}`} />
             </View>
             <View style={styles.row}>
@@ -1584,6 +1674,8 @@ export default function App() {
           isSaving={isSavingProfile}
           onDraftChange={updateDraftValue}
           onReminderCountChange={updateReminderCount}
+          onVacationModeChange={updateVacationMode}
+          onVacationDaysChange={updateVacationDays}
           onWorkoutToggle={toggleTrackedWorkout}
           onWorkoutGroupCreate={createWorkoutGroup}
           onWorkoutGroupSelect={selectWorkoutGroup}

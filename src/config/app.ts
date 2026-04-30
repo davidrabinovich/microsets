@@ -18,6 +18,8 @@ export const DEFAULT_PROFILE: Profile = {
   trackedExerciseKeys: DEFAULT_USER_WORKOUT_KEYS,
   workoutGroups: [createDefaultWorkoutGroup()],
   activeWorkoutGroupId: 'default-workout-group',
+  vacationMode: 'off',
+  vacationUntil: null,
   permissionStatus: 'undetermined',
   updatedAt: new Date().toISOString(),
 };

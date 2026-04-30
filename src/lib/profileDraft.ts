@@ -2,6 +2,7 @@ import {
   ExerciseCounts,
   Profile,
   ReminderCount,
+  VacationMode,
   WorkoutDefinition,
   WorkoutGroup,
 } from '../types';
@@ -15,6 +16,7 @@ import {
   workoutCategoryFor,
   workoutLabelFor,
 } from './workouts';
+import { vacationDaysRemaining } from './vacationMode';
 
 export type AppTab = 'home' | 'stats' | 'workouts' | 'settings';
 
@@ -30,6 +32,9 @@ export type ProfileDraft = {
   trackedExerciseKeys: string[];
   workoutGroups: WorkoutGroup[];
   activeWorkoutGroupId: string;
+  vacationMode: VacationMode;
+  vacationDays: string;
+  vacationUntil: string | null;
 };
 
 export function progressRatio(current: number, baseline: number) {
@@ -84,6 +89,9 @@ export function createDraft(profile: Profile | null): ProfileDraft {
     trackedExerciseKeys: activeGroup?.exerciseKeys ?? DEFAULT_USER_WORKOUT_KEYS,
     workoutGroups: groupState.workoutGroups,
     activeWorkoutGroupId: groupState.activeWorkoutGroupId,
+    vacationMode: source.vacationMode,
+    vacationDays: String(vacationDaysRemaining(source.vacationUntil)),
+    vacationUntil: source.vacationUntil,
   };
 }
 

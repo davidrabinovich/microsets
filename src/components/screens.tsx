@@ -6,7 +6,7 @@ import { totalReps } from '../lib/fitness';
 import { sessionSummary, workoutsByCategory, ProfileDraft } from '../lib/profileDraft';
 import { ALL_WORKOUTS_TABLE, WORKOUT_CATEGORIES, workoutCategoryLabel } from '../lib/workouts';
 import { COLORS, styles } from '../styles';
-import { ExerciseCounts, ReminderCount, Session, WorkoutDefinition } from '../types';
+import { ExerciseCounts, ReminderCount, Session, VacationMode, WorkoutDefinition } from '../types';
 import {
   BackgroundDecor,
   ExerciseRow,
@@ -213,6 +213,8 @@ type SetupSheetProps = {
   isOnboarding?: boolean;
   onDraftChange: <K extends keyof ProfileDraft>(key: K, value: ProfileDraft[K]) => void;
   onReminderCountChange: (nextCount: ReminderCount) => void;
+  onVacationModeChange: (mode: VacationMode) => void;
+  onVacationDaysChange: (days: string) => void;
   onWorkoutToggle: (key: string) => void;
   onWorkoutGroupCreate: () => void;
   onWorkoutGroupSelect: (groupId: string) => void;
@@ -234,6 +236,8 @@ export function SetupSheet({
   isOnboarding = false,
   onDraftChange,
   onReminderCountChange,
+  onVacationModeChange,
+  onVacationDaysChange,
   onWorkoutToggle,
   onWorkoutGroupCreate,
   onWorkoutGroupSelect,
@@ -341,6 +345,110 @@ export function SetupSheet({
           <Text style={styles.compareCopy}>
             Reminders randomize between your wake/sleep window and spread through the day.
           </Text>
+
+          {!isOnboarding ? (
+            <View style={styles.vacationPanel}>
+              <Text style={styles.fieldLabel}>Vacation mode</Text>
+              <Text style={styles.compareCopy}>
+                Pause workout reminders temporarily or keep them off until you reset this.
+              </Text>
+              <View style={styles.segmentedControl}>
+                <Pressable
+                  style={[
+                    styles.segmentButton,
+                    draft.vacationMode === 'off' ? styles.segmentButtonActive : null,
+                  ]}
+                  onPress={() => onVacationModeChange('off')}
+                >
+                  <Text
+                    style={[
+                      styles.segmentButtonText,
+                      draft.vacationMode === 'off' ? styles.segmentButtonTextActive : null,
+                    ]}
+                  >
+                    Off
+                  </Text>
+                </Pressable>
+                <Pressable
+                  style={[
+                    styles.segmentButton,
+                    draft.vacationMode === 'until' ? styles.segmentButtonActive : null,
+                  ]}
+                  onPress={() => onVacationModeChange('until')}
+                >
+                  <Text
+                    style={[
+                      styles.segmentButtonText,
+                      draft.vacationMode === 'until' ? styles.segmentButtonTextActive : null,
+                    ]}
+                  >
+                    Days
+                  </Text>
+                </Pressable>
+                <Pressable
+                  style={[
+                    styles.segmentButton,
+                    draft.vacationMode === 'indefinite' ? styles.segmentButtonActive : null,
+                  ]}
+                  onPress={() => onVacationModeChange('indefinite')}
+                >
+                  <Text
+                    style={[
+                      styles.segmentButtonText,
+                      draft.vacationMode === 'indefinite' ? styles.segmentButtonTextActive : null,
+                    ]}
+                  >
+                    Manual
+                  </Text>
+                </Pressable>
+              </View>
+              {draft.vacationMode === 'until' ? (
+                <>
+                  <Text style={styles.fieldLabel}>Days off</Text>
+                  <View style={styles.row}>
+                    <Pressable
+                      style={styles.softButton}
+                      onPress={() =>
+                        onVacationDaysChange(
+                          String(Math.max(1, Number(draft.vacationDays) - 1 || 1))
+                        )
+                      }
+                    >
+                      <Text style={styles.softButtonText}>-</Text>
+                    </Pressable>
+                    <TextInput
+                      value={draft.vacationDays}
+                      onChangeText={onVacationDaysChange}
+                      keyboardType="number-pad"
+                      maxLength={3}
+                      placeholder="7"
+                      placeholderTextColor="#9d8f83"
+                      style={[styles.input, styles.vacationDaysInput]}
+                    />
+                    <Pressable
+                      style={styles.softButton}
+                      onPress={() =>
+                        onVacationDaysChange(
+                          String(Math.min(365, Number(draft.vacationDays) + 1 || 2))
+                        )
+                      }
+                    >
+                      <Text style={styles.softButtonText}>+</Text>
+                    </Pressable>
+                  </View>
+                </>
+              ) : null}
+              <Text style={styles.compareCopy}>
+                {draft.vacationMode === 'off'
+                  ? 'Updates are active.'
+                  : draft.vacationMode === 'until'
+                    ? `Updates are paused for ${draft.vacationDays || '1'} day${
+                        Number(draft.vacationDays || '1') === 1 ? '' : 's'
+                      }.`
+                    : 'Updates stay paused until you turn vacation mode off.'}
+              </Text>
+            </View>
+          ) : null}
 
           {showWorkoutManager ? (
             <WorkoutGroupManager

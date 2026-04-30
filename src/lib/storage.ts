@@ -1,5 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { AppData, Profile, ReminderCount, ToneLevel, WorkoutGroup } from '../types';
+import { AppData, Profile, ReminderCount, ToneLevel, VacationMode, WorkoutGroup } from '../types';
 import {
   createDefaultWorkoutGroup,
   DEFAULT_USER_WORKOUT_KEYS,
@@ -37,6 +37,23 @@ function normalizeReminderCount(raw: unknown): ReminderCount {
   }
 
   return 3;
+}
+
+function normalizeVacationMode(raw: unknown): VacationMode {
+  if (raw === 'until' || raw === 'indefinite') {
+    return raw;
+  }
+
+  return 'off';
+}
+
+function normalizeVacationUntil(raw: unknown, mode: VacationMode) {
+  if (mode !== 'until' || typeof raw !== 'string') {
+    return null;
+  }
+
+  const timestamp = new Date(raw).getTime();
+  return Number.isFinite(timestamp) ? raw : null;
 }
 
 function normalizeWorkoutGroups(raw: unknown, legacyKeys: string[]): WorkoutGroup[] {
@@ -101,6 +118,7 @@ function normalizeProfile(raw: unknown): Profile | null {
     : workoutGroups[0]?.id ?? DEFAULT_WORKOUT_GROUP_ID;
   const activeWorkoutGroup =
     workoutGroups.find((group) => group.id === activeWorkoutGroupId) ?? workoutGroups[0];
+  const vacationMode = normalizeVacationMode(source.vacationMode);
 
   const safeStartHour = Number.isFinite(reminderStartHour)
     ? clamp(Math.round(reminderStartHour), 5, 22)
@@ -123,6 +141,8 @@ function normalizeProfile(raw: unknown): Profile | null {
     trackedExerciseKeys: activeWorkoutGroup?.exerciseKeys ?? safeTrackedKeys,
     workoutGroups,
     activeWorkoutGroupId,
+    vacationMode,
+    vacationUntil: normalizeVacationUntil(source.vacationUntil, vacationMode),
     permissionStatus:
       source.permissionStatus === 'granted' ||
       source.permissionStatus === 'denied' ||

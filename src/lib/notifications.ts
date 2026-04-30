@@ -2,6 +2,7 @@ import * as Notifications from 'expo-notifications';
 import { pickMotivation } from '../data/motivations';
 import { addDays, startOfDay } from './date';
 import { NotificationPermission, Profile } from '../types';
+import { isVacationPaused } from './vacationMode';
 
 const MAX_PENDING_NOTIFICATIONS = 56;
 export const MIN_REMINDER_WINDOW_MINUTES_PER_REMINDER = 45;
@@ -173,6 +174,14 @@ export async function syncReminderSchedule(profile: Profile) {
   }
 
   await Notifications.cancelAllScheduledNotificationsAsync();
+
+  if (isVacationPaused(profile)) {
+    return {
+      permission,
+      scheduledCount: 0,
+      horizonDays: 0,
+    };
+  }
 
   if (
     !isReminderWindowLongEnough(

@@ -326,6 +326,20 @@ export const styles = StyleSheet.create({
     marginTop: 8,
     marginBottom: 4,
   },
+  vacationPanel: {
+    backgroundColor: '#fffdf8',
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    padding: 14,
+    gap: 12,
+  },
+  vacationDaysInput: {
+    flex: 1,
+    minWidth: 90,
+    marginBottom: 0,
+    textAlign: 'center',
+  },
   row: {
     flexDirection: 'row',
     flexWrap: 'wrap',

@@ -2,6 +2,7 @@ export type ToneLevel = 'mild' | 'medium' | 'savage';
 export type ReminderCount = 2 | 3 | 4 | 5 | 6 | 7 | 8;
 
 export type NotificationPermission = 'undetermined' | 'granted' | 'denied';
+export type VacationMode = 'off' | 'until' | 'indefinite';
 
 export type ExerciseCounts = Record<string, number>;
 
@@ -33,6 +34,8 @@ export type Profile = {
   trackedExerciseKeys: string[];
   workoutGroups: WorkoutGroup[];
   activeWorkoutGroupId: string;
+  vacationMode: VacationMode;
+  vacationUntil: string | null;
   permissionStatus: NotificationPermission;
   updatedAt: string;
 };
