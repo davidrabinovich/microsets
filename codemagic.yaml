@@ -1,6 +1,6 @@
 workflows:
-  quickrep-ios-testflight:
-    name: QuickRep iOS TestFlight
+  microsets-ios-testflight:
+    name: MicroSets iOS TestFlight
     max_build_duration: 120
     instance_type: mac_mini_m2
     integrations:
@@ -11,8 +11,8 @@ workflows:
         bundle_identifier: com.davidrabinovich.quickrep
       vars:
         BUNDLE_ID: com.davidrabinovich.quickrep
-        XCODE_WORKSPACE: QuickRep.xcworkspace
-        XCODE_SCHEME: QuickRep
+        XCODE_WORKSPACE: MicroSets.xcworkspace
+        XCODE_SCHEME: MicroSets
     scripts:
       - name: Install dependencies
         script: |
@@ -29,7 +29,7 @@ workflows:
           pod install
       - name: Apply App Store signing profiles
         script: |
-          xcode-project use-profiles --project "$CM_BUILD_DIR/ios/QuickRep.xcodeproj"
+          xcode-project use-profiles --project "$CM_BUILD_DIR/ios/MicroSets.xcodeproj"
       - name: Increment build number from App Store Connect
         script: |
           cd "$CM_BUILD_DIR/ios"

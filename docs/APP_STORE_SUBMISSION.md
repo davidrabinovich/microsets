@@ -1,4 +1,4 @@
-# QuickRep App Store Submission Pack
+# MicroSets App Store Submission Pack
 
 Use this as the working copy for App Store Connect.
 
@@ -10,11 +10,11 @@ Use this as the working copy for App Store Connect.
 
 ## App Information
 
-- Name: QuickRep
+- Name: MicroSets
 - Subtitle: Tiny workout reminders
 - Bundle ID: `com.davidrabinovich.quickrep`
 - Category: Health & Fitness
-- Content rights: QuickRep uses original app content and local workout descriptions.
+- Content rights: MicroSets uses original app content and local workout descriptions.
 - Encryption: No non-exempt encryption. `ITSAppUsesNonExemptEncryption` is set to `false` in `app.json`.
 
 ## Promotional Text
@@ -23,9 +23,9 @@ Build a bodyweight workout habit with short reminder-driven sets you can fit int
 
 ## Description
 
-QuickRep helps you turn small bodyweight sets into a consistent workout habit.
+MicroSets helps you turn small bodyweight sets into a consistent workout habit.
 
-Set your daily reminder window, choose the exercises you want to track, and log quick sets throughout the day. QuickRep tracks reps, streaks, estimated calories, and progress trends across days, weeks, months, and years.
+Set your daily reminder window, choose the exercises you want to track, and log quick sets throughout the day. MicroSets tracks reps, streaks, estimated calories, and progress trends across days, weeks, months, and years.
 
 Features:
 
@@ -37,7 +37,7 @@ Features:
 - Local-first data storage
 - One-tap reset for local app data
 
-QuickRep is designed for short calisthenics sets and habit building. Calorie values are estimates, and the app is not medical advice.
+MicroSets is designed for short calisthenics sets and habit building. Calorie values are estimates, and the app is not medical advice.
 
 ## Keywords
 
@@ -49,7 +49,7 @@ App Store Connect requires a public HTTPS support URL. This should be a web page
 
 Recommended content:
 
-- App name: QuickRep
+- App name: MicroSets
 - Support email: `rabinovich.david1@gmail.com`
 - Short troubleshooting section
 - Link to the privacy policy
@@ -81,7 +81,7 @@ Based on the current codebase:
 - Data linked to user: No
 - Data used for tracking: No
 
-Rationale: QuickRep stores profile, workout, weight, notification, and progress data locally with AsyncStorage. The app does not currently call a backend API and does not include advertising, analytics, tracking, account login, or payment SDKs.
+Rationale: MicroSets stores profile, workout, weight, notification, and progress data locally with AsyncStorage. The app does not currently call a backend API and does not include advertising, analytics, tracking, account login, or payment SDKs.
 
 If analytics, accounts, crash reporting, cloud sync, subscriptions, or ads are added later, update these answers before submitting an update.
 
@@ -102,7 +102,7 @@ Complete the App Store Connect questionnaire from the actual app behavior.
 
 Suggested review note:
 
-QuickRep does not require login or a demo account. The app stores workout profile data, workout logs, weight entries, reminder preferences, and progress statistics locally on the device. Notifications are local workout reminders scheduled from the user's selected reminder window. Calorie values are estimates and are shown for fitness tracking only; QuickRep is not medical advice.
+MicroSets does not require login or a demo account. The app stores workout profile data, workout logs, weight entries, reminder preferences, and progress statistics locally on the device. Notifications are local workout reminders scheduled from the user's selected reminder window. Calorie values are estimates and are shown for fitness tracking only; MicroSets is not medical advice.
 
 ## Screenshot Checklist
 

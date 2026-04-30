@@ -27,7 +27,7 @@ export function buildExportText(data: AppData) {
   const heightInches = heightIn !== null ? Math.round(heightIn % 12) : null;
 
   const summaryLines = [
-    'QuickRep export',
+    'MicroSets export',
     `Exported: ${new Date().toISOString()}`,
     '',
     'Profile',

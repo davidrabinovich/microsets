@@ -111,9 +111,9 @@ const CM_PER_IN = 2.54;
 const REMINDER_PROMPT_KEY = 'quickrep/last-prompted-reminder-id/v1';
 const CONTACT_EMAIL = 'rabinovich.david1@gmail.com';
 const LOCAL_PRIVACY_COPY =
-  'QuickRep stores your profile, workout logs, weight entries, and reminder settings on this device.';
+  'MicroSets stores your profile, workout logs, weight entries, and reminder settings on this device.';
 const FITNESS_DISCLOSURE_COPY =
-  'Calorie values are estimates for habit tracking only. QuickRep is not medical advice.';
+  'Calorie values are estimates for habit tracking only. MicroSets is not medical advice.';
 
 type AppTab = 'home' | 'stats' | 'workouts' | 'settings';
 
@@ -968,7 +968,7 @@ export default function App() {
 
     if (username.length === 1 || username.length > 32) {
       if (!silent) {
-        Alert.alert('Username needs a name', 'Leave it blank or use 2 to 32 characters for what QuickRep should call you.');
+        Alert.alert('Username needs a name', 'Leave it blank or use 2 to 32 characters for what MicroSets should call you.');
       }
       return null;
     }
@@ -1212,7 +1212,7 @@ export default function App() {
       <SafeAreaView style={styles.centered}>
         <StatusBar style="dark" />
         <BackgroundDecor />
-        <Text style={styles.brand}>QuickRep</Text>
+        <Text style={styles.brand}>MicroSets</Text>
         <Text style={styles.loadingCopy}>Loading your iPhone-first workout loop...</Text>
       </SafeAreaView>
     );
@@ -1304,7 +1304,7 @@ export default function App() {
                 <Text style={styles.softButtonText}>Settings</Text>
               </Pressable>
             </View>
-            <Text style={styles.brand}>QuickRep</Text>
+            <Text style={styles.brand}>MicroSets</Text>
             <BrandMark />
             <Text style={styles.heroCopy}>
               Keep the streak moving. Short sets, fast logging, zero friction.
@@ -1782,10 +1782,10 @@ function IntroLandingPage({ onGetStarted }: { onGetStarted: () => void }) {
       <View style={[styles.hero, styles.introHero]}>
         <View style={styles.heroRibbon} />
         <Text style={styles.eyebrow}>Move more without rearranging your day</Text>
-        <Text style={styles.brand}>QuickRep</Text>
+        <Text style={styles.brand}>MicroSets</Text>
         <Text style={styles.introHeadline}>One hard-but-not-draining set, a few times a day.</Text>
         <Text style={styles.heroCopy}>
-          QuickRep is built for desk workers, runners, gym regulars, and anyone who wants
+          MicroSets is built for desk workers, runners, gym regulars, and anyone who wants
           practical calisthenics without a full workout block. Set a daily window, get nudges,
           log reps, and watch your numbers climb.
         </Text>
@@ -1795,7 +1795,7 @@ function IntroLandingPage({ onGetStarted }: { onGetStarted: () => void }) {
           <Pill label="Stats over time" />
         </View>
         <Pressable style={styles.primaryButtonWide} onPress={onGetStarted}>
-          <Text style={styles.primaryButtonText}>Set up QuickRep</Text>
+          <Text style={styles.primaryButtonText}>Set up MicroSets</Text>
         </Pressable>
       </View>
 
@@ -1822,7 +1822,7 @@ function IntroLandingPage({ onGetStarted }: { onGetStarted: () => void }) {
         <IntroStep
           number="4"
           title="Raise the baseline"
-          copy="QuickRep tracks daily, weekly, monthly, and long-term trends so you can keep improving each exercise."
+          copy="MicroSets tracks daily, weekly, monthly, and long-term trends so you can keep improving each exercise."
         />
       </View>
 
@@ -1866,14 +1866,14 @@ function HowItWorksModal({
         <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
           <View style={styles.hero}>
             <View style={styles.heroRow}>
-              <Text style={styles.eyebrow}>How QuickRep works</Text>
+              <Text style={styles.eyebrow}>How MicroSets works</Text>
               <Pressable style={styles.softButton} onPress={onClose}>
                 <Text style={styles.softButtonText}>Close</Text>
               </Pressable>
             </View>
             <Text style={styles.brand}>Short Sets. Real Trends.</Text>
             <Text style={styles.heroCopy}>
-              QuickRep helps you fit 1-5 minute calisthenics sets into normal days. Set your
+              MicroSets helps you fit 1-5 minute calisthenics sets into normal days. Set your
               reminder window, choose your workouts, move when prompted, and log reps.
             </Text>
           </View>
@@ -1882,7 +1882,7 @@ function HowItWorksModal({
             <IntroStep
               number="1"
               title="Set reminders"
-              copy="Choose how many nudges you want and when they should happen. QuickRep spreads them through that window."
+              copy="Choose how many nudges you want and when they should happen. MicroSets spreads them through that window."
             />
             <IntroStep
               number="2"
@@ -2026,7 +2026,7 @@ function SetupSheet({
               </Pressable>
             ) : null}
           </View>
-          <Text style={styles.brand}>QuickRep</Text>
+          <Text style={styles.brand}>MicroSets</Text>
           <Text style={styles.heroCopy}>
             Quick setups, local reminders, and tiny workout bursts you can actually keep
             doing.
@@ -2127,7 +2127,7 @@ function SetupSheet({
             <View style={styles.row}>
               {onShowHowItWorks ? (
                 <Pressable style={styles.softButton} onPress={onShowHowItWorks}>
-                  <Text style={styles.softButtonText}>How QuickRep works</Text>
+                  <Text style={styles.softButtonText}>How MicroSets works</Text>
                 </Pressable>
               ) : null}
             </View>
@@ -2135,7 +2135,7 @@ function SetupSheet({
           </View>
         ) : onShowHowItWorks ? (
           <Pressable style={styles.softButton} onPress={onShowHowItWorks}>
-            <Text style={styles.softButtonText}>How QuickRep works</Text>
+            <Text style={styles.softButtonText}>How MicroSets works</Text>
           </Pressable>
         ) : null}
         {!isOnboarding ? (

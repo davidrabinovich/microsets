@@ -4,10 +4,10 @@ import { addDays, startOfDay } from './date';
 import { NotificationPermission, Profile } from '../types';
 
 const MAX_PENDING_NOTIFICATIONS = 56;
-export const REMINDER_NOTIFICATION_CATEGORY = 'quickrep-reminder-actions';
-export const REMINDER_LOG_ACTION = 'quickrep-reminder-log-now';
-export const REMINDER_DISMISS_ACTION = 'quickrep-reminder-dismiss';
-const REMINDER_ACTION_PROMPT = 'Log your reps in QuickRep now.';
+export const REMINDER_NOTIFICATION_CATEGORY = 'microsets-reminder-actions';
+export const REMINDER_LOG_ACTION = 'microsets-reminder-log-now';
+export const REMINDER_DISMISS_ACTION = 'microsets-reminder-dismiss';
+const REMINDER_ACTION_PROMPT = 'Log your reps in MicroSets now.';
 
 export async function registerReminderNotificationCategory() {
   await Notifications.setNotificationCategoryAsync(
@@ -76,7 +76,7 @@ export async function scheduleTestNotification(message?: string, username?: stri
   return Notifications.scheduleNotificationAsync({
     content: {
       title: 'Workout Reminder',
-      subtitle: 'QuickRep',
+      subtitle: 'MicroSets',
       body: `${message ?? pickMotivation(undefined, username)}\n${REMINDER_ACTION_PROMPT}`,
       categoryIdentifier: REMINDER_NOTIFICATION_CATEGORY,
       data: {
@@ -171,7 +171,7 @@ export async function syncReminderSchedule(profile: Profile) {
       await Notifications.scheduleNotificationAsync({
         content: {
           title: 'Workout Reminder',
-          subtitle: 'QuickRep',
+          subtitle: 'MicroSets',
           body: `${message}\n${REMINDER_ACTION_PROMPT}`,
           categoryIdentifier: REMINDER_NOTIFICATION_CATEGORY,
           data: {
