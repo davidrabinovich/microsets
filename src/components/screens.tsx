@@ -173,9 +173,19 @@ export function HistoryModal({
     <Modal visible={visible} animationType="slide">
       <SafeAreaView style={styles.screen}>
         <BackgroundDecor />
-        <Pressable style={styles.floatingCloseButton} onPress={onClose}>
-          <Text style={styles.floatingCloseText}>X</Text>
-        </Pressable>
+        <View style={styles.historyHeader}>
+          <Pressable
+            style={({ pressed }) => [
+              styles.historyBackButton,
+              pressed ? styles.pressedControl : null,
+            ]}
+            hitSlop={{ top: 12, right: 18, bottom: 12, left: 18 }}
+            onPress={onClose}
+          >
+            <Text style={styles.historyBackIcon}>←</Text>
+            <Text style={styles.historyBackText}>Back</Text>
+          </Pressable>
+        </View>
         <ScrollView contentContainerStyle={styles.historyScroll} showsVerticalScrollIndicator={false}>
           <View style={styles.stack}>
             {sessions.length === 0 ? (
