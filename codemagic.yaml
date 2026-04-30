@@ -32,9 +32,24 @@ workflows:
           xcode-project use-profiles --project "$CM_BUILD_DIR/ios/MicroSets.xcodeproj"
       - name: Increment build number from App Store Connect
         script: |
+          APPLE_APP_ID="${APP_APPLE_ID:-$APP_STORE_APPLE_ID}"
+          if [ -z "$APPLE_APP_ID" ]; then
+            echo "Missing App Store Connect app Apple ID. Set APP_APPLE_ID in Codemagic environment variables."
+            exit 1
+          fi
+
+          APP_VERSION=$(node -p "require('./app.json').expo.version")
+          LATEST_APP_STORE_BUILD_NUMBER=$(app-store-connect get-latest-app-store-build-number "$APPLE_APP_ID" --app-store-version="$APP_VERSION" --platform=IOS || echo 0)
+          LATEST_TESTFLIGHT_BUILD_NUMBER=$(app-store-connect get-latest-testflight-build-number "$APPLE_APP_ID" --app-store-version="$APP_VERSION" --platform=IOS || echo 0)
+          NEXT_BUILD_NUMBER=$((LATEST_APP_STORE_BUILD_NUMBER > LATEST_TESTFLIGHT_BUILD_NUMBER ? LATEST_APP_STORE_BUILD_NUMBER + 1 : LATEST_TESTFLIGHT_BUILD_NUMBER + 1))
+
+          echo "App version: $APP_VERSION"
+          echo "Latest App Store build: $LATEST_APP_STORE_BUILD_NUMBER"
+          echo "Latest TestFlight build: $LATEST_TESTFLIGHT_BUILD_NUMBER"
+          echo "Next build number: $NEXT_BUILD_NUMBER"
+
           cd "$CM_BUILD_DIR/ios"
-          LATEST_BUILD_NUMBER=$(app-store-connect get-latest-app-store-build-number "$APP_STORE_APPLE_ID")
-          agvtool new-version -all $(($LATEST_BUILD_NUMBER + 1))
+          agvtool new-version -all "$NEXT_BUILD_NUMBER"
       - name: Build IPA
         script: |
           xcode-project build-ipa \
