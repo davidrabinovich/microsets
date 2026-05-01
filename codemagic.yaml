@@ -41,11 +41,16 @@ workflows:
           fi
 
           APP_VERSION=$(node -p "require('./app.json').expo.version")
+          CONFIGURED_BUILD_NUMBER=$(node -p "require('./app.json').expo.ios.buildNumber || '1'")
           LATEST_APP_STORE_BUILD_NUMBER=$(app-store-connect get-latest-app-store-build-number "$APPLE_APP_ID" --app-store-version="$APP_VERSION" --platform=IOS || echo 0)
           LATEST_TESTFLIGHT_BUILD_NUMBER=$(app-store-connect get-latest-testflight-build-number "$APPLE_APP_ID" --app-store-version="$APP_VERSION" --platform=IOS || echo 0)
           NEXT_BUILD_NUMBER=$((LATEST_APP_STORE_BUILD_NUMBER > LATEST_TESTFLIGHT_BUILD_NUMBER ? LATEST_APP_STORE_BUILD_NUMBER + 1 : LATEST_TESTFLIGHT_BUILD_NUMBER + 1))
+          if [ "$NEXT_BUILD_NUMBER" -lt "$CONFIGURED_BUILD_NUMBER" ]; then
+            NEXT_BUILD_NUMBER="$CONFIGURED_BUILD_NUMBER"
+          fi
 
           echo "App version: $APP_VERSION"
+          echo "Configured minimum build number: $CONFIGURED_BUILD_NUMBER"
           echo "Latest App Store build: $LATEST_APP_STORE_BUILD_NUMBER"
           echo "Latest TestFlight build: $LATEST_TESTFLIGHT_BUILD_NUMBER"
           echo "Next build number: $NEXT_BUILD_NUMBER"
