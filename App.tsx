@@ -1495,7 +1495,7 @@ export default function App() {
           <View style={styles.stackWide}>
             {exerciseTrendRows.map((row) => {
               return (
-                <View key={row.workout.key} style={styles.card}>
+                <View key={row.workout.key} style={[styles.card, styles.trendCard]}>
                   <View style={styles.compareHeader}>
                     <Text style={styles.compareTitle}>{row.workout.label}</Text>
                     <Text style={styles.calories}>{row.currentWeekDaily.toFixed(1)} / day</Text>
@@ -1522,16 +1522,18 @@ export default function App() {
                       tone={row.deltaVsLastYear >= 0 ? 'up' : 'down'}
                     />
                   </View>
-                  <Text style={styles.compareCopy}>
-                    Daily averages: last week {row.lastWeekDaily.toFixed(1)}, last month{' '}
-                    {row.lastMonthDaily.toFixed(1)}, 6 months ago {row.sixMonthsAgoDaily.toFixed(1)},
-                    last year {row.lastYearDaily.toFixed(1)}.
-                  </Text>
-                  <Text style={styles.compareCopy}>
-                    Best single session: {row.bestSession} reps. Since your first month, daily average is{' '}
-                    {row.deltaVsStart >= 0 ? 'up' : 'down'} {Math.abs(row.deltaVsStart).toFixed(1)} reps (
-                    {row.pctVsStart >= 0 ? '+' : ''}{row.pctVsStart.toFixed(0)}%).
-                  </Text>
+                  <View style={styles.trendSummary}>
+                    <Text style={styles.compareCopy}>
+                      Daily averages: last week {row.lastWeekDaily.toFixed(1)}, last month{' '}
+                      {row.lastMonthDaily.toFixed(1)}, 6 months ago {row.sixMonthsAgoDaily.toFixed(1)},
+                      last year {row.lastYearDaily.toFixed(1)}.
+                    </Text>
+                    <Text style={styles.compareCopy}>
+                      Best single session: {row.bestSession} reps. Since your first month, daily average is{' '}
+                      {row.deltaVsStart >= 0 ? 'up' : 'down'} {Math.abs(row.deltaVsStart).toFixed(1)} reps (
+                      {row.pctVsStart >= 0 ? '+' : ''}{row.pctVsStart.toFixed(0)}%).
+                    </Text>
+                  </View>
                 </View>
               );
             })}
